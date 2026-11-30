@@ -269,7 +269,7 @@ test("ships the complete product, protected access, HR payroll, and Vercel stora
   assert.match(pdf, /fmg-logo-pdf\.png/);
   assert.match(api, /createQuotationCatalogItem/);
   assert.match(api, /updateQuotationCatalogItem/);
-  assert.match(pdf, /JEWELRY PHOTOGRAPHY PACKAGES · 2026/);
+  assert.match(pdf, /BUNDLE & ADD-ONS/);
   assert.match(pdf, /ADD-ONS/);
   assert.match(pdf, /BUNDLE NAME/);
   assert.match(pdf, /INPUTS/);

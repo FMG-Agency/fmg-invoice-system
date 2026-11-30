@@ -40,6 +40,7 @@ export type TextMark = { start: number; end: number; fontSize?: number; bold?: b
 export type CellFormat = { fontSize?: number; bold?: boolean; align?: "left" | "center" | "right"; marks?: TextMark[] };
 export type DocumentTextField = "description" | "includedServices" | "inputs" | "outputs" | "unit" | "qty" | "unitPrice" | "total" | "number";
 export type LineItem = {
+  parentBundleId?:string;
   id: string;
   date: string;
   description: string;

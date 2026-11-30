@@ -1,3 +1,4 @@
+import {mediaBundleGroups} from './media-bundles';
 import { jsPDF } from "jspdf";
 import {cellFormat,textRuns} from "./document-text";
 import type {CellFormat,DocumentTextField} from "../types";
@@ -166,9 +167,9 @@ function itemLayout(doc: jsPDF, draft: DocumentDraft, item: DocumentDraft["items
  const append=(base:typeof description,extra:typeof description)=>({...base,text:base.text+'\n'+extra.text,blocks:[...base.blocks,...extra.blocks]});
  let name=description;
  if(media && item.kind==='addon' && item.appliesTo)name=append(name,field('description','For '+item.appliesTo));
- if(media && item.kind==='addon' && item.bundleTotal!=null)name=append(name,field('description','Bundle total: '+formatMoney(item.bundleTotal,'EGP')));
+
  if(!media && !invoice && item.includedServices?.length)name=append(name,field('includedServices',item.includedServices.join('\n')));
- const values=media ? [...(invoice?[field('number',String(index+1))]:[]),name,field('inputs',(item.inputs || []).join('\n') || '—'),field('outputs',(item.outputs || []).join('\n') || '—'),field('total',formatMoney(item.qty*item.unitPrice,draft.currency))] : [field('number',String(index+1)),name,field('qty',String(item.qty)),...(invoice?[]:[field('unit',item.unit)]),field('unitPrice',formatMoney(item.unitPrice,'')),field('total',formatMoney(item.qty*item.unitPrice,''))];
+ const values=media ? [...(invoice?[field('number',index<0?'':String(index+1))]:[]),name,field('inputs',(item.inputs || []).join('\n') || '—'),field('outputs',(item.outputs || []).join('\n') || '—'),field('total',formatMoney(item.qty*item.unitPrice,draft.currency))] : [field('number',index<0?'':String(index+1)),name,field('qty',String(item.qty)),...(invoice?[]:[field('unit',item.unit)]),field('unitPrice',formatMoney(item.unitPrice,'')),field('total',formatMoney(item.qty*item.unitPrice,''))];
  const cells=values.map(({format,blocks},c)=>{const rows=blocks.flatMap(block=>wrapRuns(doc,block.text,block.format,widths[c]-5).map(runs=>({runs,align:block.format.align || 'left' as const})));const runs=rows.map(r=>r.runs);return {align:format.align || 'left',lineAligns:rows.map(r=>r.align),runs,lines:runs.map(line=>line.map(r=>r.text).join(''))};});
  const fontSize=item.fontSize || 7;
  const largest=Math.max(fontSize,...cells.flatMap(c=>c.runs.flatMap(line=>line.map(r=>r.fontSize))));
@@ -298,11 +299,9 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   ], y + 10, theme) + 5;
   const mediaGuideDocument = category.name.trim().toLowerCase() === "media guide";
   const hasCatalogItems = mediaGuideDocument && draft.items.some((item) => item.kind === "package" || item.kind === "addon");
-  const packageItems = mediaGuideDocument ? draft.items.filter((item) => item.kind !== "addon") : draft.items;
-  const addonItems = mediaGuideDocument ? draft.items.filter((item) => item.kind === "addon") : [];
   const itemGroups = mediaGuideDocument
-    ? [{ label: hasCatalogItems ? "JEWELRY PHOTOGRAPHY PACKAGES · 2026  /" : "SCOPE & PRICING  /", addon: false, items: packageItems }, ...(addonItems.length ? [{ label: "ADD-ONS  /", addon: true, items: addonItems }] : [])]
-    : [{ label: "SCOPE & PRICING  /", addon: false, items: packageItems }];
+    ? mediaBundleGroups(draft.items).map(group=>({label:'BUNDLE & ADD-ONS /',addon:false,items:[...group.items,{...group.bundle,id:group.id+'-total',description:'Bundle + add-ons total',kind:'custom' as const,inputs:[],outputs:[],includedServices:[],qty:1,unitPrice:group.total,formatting:{},fontSize:8,tableFormat:{bold:true}}]}))
+    : [{label:'SCOPE & PRICING /',addon:false,items:draft.items}];
 
   for (const group of itemGroups) {
     if (group.addon) y += 5;
@@ -322,7 +321,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
     y += widths.headerHeight;
     for (let index = 0; index < group.items.length; index += 1) {
       const item = group.items[index];
-      const layout = itemLayout(doc,draft,item,index,widths,mediaGuideDocument);
+      const layout = itemLayout(doc,draft,item,mediaGuideDocument&&index===group.items.length-1?-1:index,widths,mediaGuideDocument);
       let offset=0;
       while(offset<layout.lineCount) {
         const remainingHeight=5+(layout.lineCount-offset)*layout.lineHeight;

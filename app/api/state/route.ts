@@ -45,6 +45,7 @@ const cellFormatPayload = z.object({
   marks: z.array(z.object({start:z.number().int().min(0).max(20000),end:z.number().int().min(0).max(20000),fontSize:z.number().int().min(6).max(24).optional(),bold:z.boolean().optional()}).refine(mark=>mark.end>mark.start)).max(2000).optional(),
 });
 const itemPayload = z.object({
+  parentBundleId:z.string().max(100).optional(),
   id: z.string(),
   date: z.string().default(""),
   description: z.string().min(1).max(500).refine(value=>value.trim().length>0),

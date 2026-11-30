@@ -41,4 +41,9 @@ test('quotation typography wraps within cells, aligns text, and paginates oversi
  }
  const long=await generateDocumentPdf({...draft,items:[{...base,fontSize:14,includedServices:Array.from({length:30},(_,i)=>`Detail ${i+1}: `+'Production deliverable '.repeat(12))}]},client,category,'TEST-LONG',assets);
  assert.ok(long.getNumberOfPages()>2);await writeFile('work/quotation-format-long.pdf',new Uint8Array(long.output('arraybuffer')));
+ for(const type of ['invoice','quotation']){
+ const grouped=await generateDocumentPdf({...draft,type,items:[{...base,id:'bundle',description:'G1 Bundle',kind:'package',unitPrice:40000,inputs:['Videographer','Model','Location'],outputs:['3 videos']},{...base,id:'addon',parentBundleId:'bundle',kind:'addon',description:'Photography add-on',unitPrice:10000,inputs:['Photographer'],outputs:['20 edited photos'],bundleTotal:99999}]},client,{...category,name:'Media Guide'},'TEST-BUNDLE',assets);
+ await writeFile('work/grouped-addon-'+type+'.pdf',new Uint8Array(grouped.output('arraybuffer')));
+ }
+
 });

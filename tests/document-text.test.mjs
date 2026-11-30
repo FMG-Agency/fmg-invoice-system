@@ -12,3 +12,15 @@ test('text selections preserve surrounding styles and support overlapping edits'
  const runs=textRuns(text,style);assert.equal(runs.map(r=>r.text).join(''),text);assert.equal(runs.find(r=>r.start<=9&&r.end>9).bold,false);assert.equal(runs.find(r=>r.start<=7&&r.end>7).bold,true);
  style=formatSelection(text,style,0,0,{fontSize:12});assert.ok(textRuns(text,style).every(r=>r.fontSize===12));
 });
+
+test('Media add-ons follow their exact bundle and totals use live quantities and prices',async()=>{
+ await build({entryPoints:['app/lib/media-bundles.ts'],outfile:'work/media-bundles-test.mjs',bundle:true,platform:'node',format:'esm'});
+ const {mediaBundleGroups}=await import('../work/media-bundles-test.mjs');
+ const a={id:'a',kind:'package',description:'G1',qty:2,unitPrice:100},b={...a,id:'b',qty:1};
+ const addon={id:'extra',kind:'addon',parentBundleId:'b',description:'Video',qty:3,unitPrice:50,bundleTotal:99999,appliesTo:'G1'};
+ const groups=mediaBundleGroups([a,b,addon]);assert.deepEqual(groups.map(g=>g.total),[200,250]);assert.deepEqual(groups[1].items.map(i=>i.id),['b','extra']);assert.equal(groups.flatMap(g=>g.items).length,3);
+ assert.equal(mediaBundleGroups([a,{...addon,parentBundleId:undefined}])[0].total,350);
+ assert.equal(mediaBundleGroups([a,b,{...addon,parentBundleId:undefined}]).length,3,'Ambiguous old add-ons must not be silently assigned');
+ assert.equal(mediaBundleGroups([a,{...addon,parentBundleId:'a'}, {...addon,id:'extra2',parentBundleId:'a',unitPrice:20}])[0].total,410);
+ assert.equal(mediaBundleGroups([{...b,description:'Renamed'},addon])[0].total,250);
+});
