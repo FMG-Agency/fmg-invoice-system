@@ -40,7 +40,7 @@ function errorResponse(error: unknown) {
 
 function taskCalendar(request: Request) {
   const month = new URL(request.url).searchParams.get("month");
-  return month && /^(20\d\d|2100)-(0[1-9]|1[0-2])$/.test(month) ? month : "regular";
+  return month && /^(20\d\d|2100)-(0[1-9]|1[0-2])$/.test(month) ? (new URL(request.url).searchParams.get("view")==="all"?"all:"+month:month) : "regular";
 }
 
 export async function GET(request: Request) {
@@ -53,7 +53,7 @@ export async function GET(request: Request) {
     const calendar = taskCalendar(request);
     if (calendar !== "regular") {
       await ensureClientPortalDatabase();
-      await prepareStandardMonth(calendar);
+      await prepareStandardMonth(calendar.replace(/^all:/,""));
     }
     return Response.json(await getTasksState(session,calendar));
   } catch (error) {
@@ -77,14 +77,15 @@ export async function POST(request: Request) {
     const payload = payloadSchema.parse(input);
 
     if (payload.action === "reject") {
-      const task=await database.prepare("SELECT title,plan_slot,created_by_user_id FROM agency_tasks WHERE id=?").bind(payload.id).first<Record<string,unknown>>();
+      const task=await database.prepare("SELECT title,plan_slot,created_by_user_id,creator_approval FROM agency_tasks WHERE id=?").bind(payload.id).first<Record<string,unknown>>();
       if(!task)return Response.json({error:"Task not found."},{status:404});
       if(!session.isAdmin && Number(task.created_by_user_id)!==session.userId)return Response.json({error:"Only the task sender or an administrator can request revisions."},{status:403});
+      if(session.isAdmin&&Number(task.created_by_user_id)!==session.userId&&!task.creator_approval)return Response.json({error:"The Account Manager must review this delivery first."},{status:409});
       const token=crypto.randomUUID();
       const result=await database.batch([
         database.prepare(`UPDATE agency_tasks SET status='assigned',review_required='1',creator_approval='',admin_approval='',submitted_at='',submission_url='',submitted_by_name='',late_minutes=0,revision_token=?,updated_at=CURRENT_TIMESTAMP
-          WHERE id=? AND EXISTS(SELECT 1 FROM task_submissions WHERE task_id=agency_tasks.id AND user_id=?)
-          AND (assigned_user_id=? OR EXISTS(SELECT 1 FROM json_each(assigned_users_json) WHERE json_extract(value,'$.id')=?))`).bind(token,payload.id,payload.userId,payload.userId,payload.userId),
+          WHERE id=? AND (created_by_user_id=? OR creator_approval<>'') AND EXISTS(SELECT 1 FROM task_submissions WHERE task_id=agency_tasks.id AND user_id=?)
+          AND (assigned_user_id=? OR EXISTS(SELECT 1 FROM json_each(assigned_users_json) WHERE json_extract(value,'$.id')=?))`).bind(token,payload.id,session.userId,payload.userId,payload.userId,payload.userId),
         database.prepare(`INSERT INTO task_revisions(task_id,user_id,reviewer_name,note,delivery_json)
           SELECT s.task_id,s.user_id,?,?,json_object('url',s.url,'notes',s.notes,'method',s.method,'submittedAt',s.submitted_at,'lateMinutes',s.late_minutes)
           FROM task_submissions s JOIN agency_tasks t ON t.id=s.task_id WHERE t.id=? AND t.revision_token=? AND s.user_id=?`).bind(sessionName(session),payload.note,payload.id,token,payload.userId),
@@ -100,14 +101,14 @@ export async function POST(request: Request) {
       if(payload.role==="creator" ? Number(task.created_by_user_id)!==session.userId : !session.isAdmin) return Response.json({error:"Only the task sender and an administrator can approve their respective review."},{status:403});
       const column=payload.role==="creator"?"creator_approval":"admin_approval";
       const approval=sessionName(session)+" · "+cairoNow().dateTime;
-      const changed=await database.prepare(`UPDATE agency_tasks SET ${column}=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND review_required='1' AND status='submitted' AND ${column}=''`).bind(approval,payload.id).run();
+      const changed=await database.prepare(`UPDATE agency_tasks SET ${column}=?,${payload.role==="creator"?"admin_approval='',":""}updated_at=CURRENT_TIMESTAMP WHERE id=? AND review_required='1' AND status='submitted' AND ${column}='' ${payload.role==='admin'?"AND creator_approval<>''":''}`).bind(approval,payload.id).run();
       if(!changed.meta.changes)return Response.json({error:"Approval is unavailable or already recorded."},{status:409});
       const row=await database.prepare("SELECT creator_approval,admin_approval FROM agency_tasks WHERE id=?").bind(payload.id).first<Record<string,unknown>>();
       const complete=Boolean(row?.creator_approval && row?.admin_approval);
       const people=JSON.parse(String(task.assigned_users_json||"[]")) as {id:number}[];
       await notifyUsers([...new Set([Number(task.assigned_user_id),...people.map(person=>person.id),Number(task.created_by_user_id),...await administratorUserIds()])],{
         type:complete?"task_completed":"task_reviewed",title:complete?"Task completed":"Task approval recorded",
-        message:sessionName(session)+" approved “"+task.title+"”. "+(complete?"Both approvals are complete.":"Waiting for the second approval."),
+        message:sessionName(session)+" approved “"+task.title+"”. "+(complete?"Both approvals are complete.":"Account Manager review complete. Waiting for administrator approval."),
         targetView:task.plan_slot?"standard-tasks":"tasks",entityId:payload.id,actorUserId:session.userId,
       });
       return Response.json(await getTasksState(session,taskCalendar(request)));
@@ -204,14 +205,10 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       ]);
       if (!updated[0].rowsAffected) return Response.json({ error: "Your part was already submitted." }, { status: 409 });
       const finished = Boolean(updated[1].rowsAffected);
-      const recipients = [
-        Number(task.createdByUserId),
-        ...await administratorUserIds(session.userId),
-        ...await workflowRecipientUserIds("operation_manager", session.userId),
-      ];
+      const recipients = [Number(task.createdByUserId)];
       await notifyUsers(recipients, {
         type: "task_submitted",
-        title: finished ? "Task awaiting approval" : "Task part submitted",
+        title: finished ? "Task awaiting Account Manager review" : "Task part submitted",
         message: `${sessionName(session)} submitted their part of “${String(task.title ?? "Task")}”${lateMinutes ? ` ${lateMinutes} minutes late` : " on time"}. ${finished ? "All employees have delivered." : "Waiting for remaining employees."}`,
         targetView: task.plan_slot ? "standard-tasks" : "tasks",
         entityId: payload.id,

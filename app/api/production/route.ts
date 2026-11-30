@@ -4,7 +4,7 @@ import { reserveWorkOrderNumber, releaseDocumentSerial } from "../../lib/documen
 import { z } from "zod";
 import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
-import { notifyUsers, workflowRecipientUserIds } from "../../lib/notifications";
+import { notifyUsers, administratorUserIds, workflowRecipientUserIds } from "../../lib/notifications";
 import type { ProductionCostOption, ProductionCrewMember, ProductionState, ProductionWorkflowRole, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../../types";
 
 export const dynamic = "force-dynamic";
@@ -121,6 +121,8 @@ const payloadSchema = z.discriminatedUnion("action", [
       workDate: dateValue,
       callTime: z.union([timeValue, z.literal("")]),
       options: z.array(productionOptionSchema).max(30),
+      contentNote:noteValue.optional(),
+      contentReferences:z.array(z.string().trim().url().max(2000).refine(v=>/^https?:\/\//i.test(v))).max(20).optional(),
       accountNote: noteValue,
       productionNote: noteValue,
       operationNote: noteValue,
@@ -345,9 +347,7 @@ async function getProductionState(session: AuthSession): Promise<ProductionState
   const allOrders = ordersResult.results.map(mapOrder);
   const orders = role === "account_manager"
     ? allOrders.filter((order) => order.createdByUserId === session.userId)
-    : role === "viewer"
-      ? []
-      : allOrders;
+    : role === "administrator" ? allOrders : [];
 
   const canManageDirectory = canManageProductionDirectory(role);
   const crew = crewResult.results.map((row): ProductionCrewMember => ({
@@ -646,10 +646,10 @@ export async function POST(request: Request) {
         (work_order_id, event_type, actor_user_id, actor_name, actor_role, note)
         VALUES (?, 'account_submitted', ?, ?, ?, ?)`)
         .bind(workOrderId, session.userId, actorName, session.roleLabel, payload.data.accountNote).run();
-      await notifyUsers(await workflowRecipientUserIds("production_manager", session.userId), {
+      await notifyUsers(await administratorUserIds(session.userId), {
         type: "work_order_pending_production",
         title: `New work order ${codeFor(workOrderId)}`,
-        message: `${actorName} sent ${client.name}'s Media Guide order with references and notes for Production on ${payload.data.workDate}.`,
+        message: `${actorName} created ${client.name}'s Media Guide work order on ${payload.data.workDate}.`,
         targetView: "work-order",
         entityId: workOrderId,
         actorUserId: session.userId,
@@ -657,17 +657,17 @@ export async function POST(request: Request) {
     } else if (payload.action === "submitContent") {
       return Response.json({error:"References and notes are now part of the Account Manager stage."},{status:409});
     } else if (payload.action === "complete") {
-      if (role !== "production_manager" && role !== "administrator") return accessDenied("Only a Production Manager or administrator can complete and approve this work order.");
+      if (role !== "account_manager" && role !== "administrator") return accessDenied("Only the responsible Account Manager or administrator can complete this work order.");
       const actorName = displayName(session);
       const options = payload.data.options as ProductionCostOption[];
       const updated = await database.prepare(`UPDATE production_work_orders SET
           photographer_name = ?, model_name = ?, location = ?, call_time = ?, production_options_json = ?, production_note = ?,
           status = 'ready_for_operations', production_manager_user_id = ?, production_manager_name = ?,
           production_submitted_at = CURRENT_TIMESTAMP, final_approved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND status = 'pending_production' `)
+        WHERE id = ? AND status = 'pending_production' AND (?=1 OR created_by_user_id=?) `)
         .bind(firstOption(options, "photographer"), firstOption(options, "model"), firstOption(options, "location") || firstOption(options, "studio"),
-          payload.data.callTime, JSON.stringify(options), payload.data.productionNote, session.userId, actorName, payload.id).run();
-      if (Number(updated.meta.changes) !== 1) return Response.json({ error: "The order must still be waiting for Production." }, { status: 409 });
+          payload.data.callTime, JSON.stringify(options), payload.data.productionNote, session.userId, actorName, payload.id,session.isAdmin?1:0,session.userId).run();
+      if (Number(updated.meta.changes) !== 1) return Response.json({ error: "The order must be an incomplete work order owned by you." }, { status: 409 });
       await database.prepare(`INSERT INTO production_work_order_events
         (work_order_id, event_type, actor_user_id, actor_name, actor_role, note)
         VALUES (?, 'production_submitted', ?, ?, ?, ?)`)
@@ -676,19 +676,20 @@ export async function POST(request: Request) {
         .bind(payload.id).first<{ clientName: string; workDate: string; createdByUserId:number }>();
       await notifyUsers(completedOrder ? [completedOrder.createdByUserId] : [], {
         type: "work_order_final_approved",
-        title: `${codeFor(payload.id)} approved by Production`,
-        message: `${actorName} completed Production details for ${completedOrder?.clientName || "the client"} on ${completedOrder?.workDate || "the scheduled date"}.`,
+        title: `${codeFor(payload.id)} completed by Account Manager`,
+        message: `${actorName} completed the work-order details for ${completedOrder?.clientName || "the client"} on ${completedOrder?.workDate || "the scheduled date"}.`,
         targetView: "work-order",
         entityId: payload.id,
         actorUserId: session.userId,
       });
     } else if (payload.action === "managerEdit") {
-      if (role !== "operation_manager" && role !== "administrator") return accessDenied("Only an Operation Manager or administrator can edit work orders.");
+      if (role !== "account_manager" && role !== "administrator") return accessDenied("Only the responsible Account Manager or administrator can edit work orders.");
       const existing = await database.prepare(`SELECT id, status, content_required AS contentRequired, content_submitted_at AS contentSubmittedAt, final_approved_at AS finalApprovedAt,
           created_by_user_id AS createdByUserId, production_manager_user_id AS productionManagerUserId
         FROM production_work_orders WHERE id = ?`)
         .bind(payload.id).first<{ id: number; status: string; contentRequired: number; contentSubmittedAt: string; finalApprovedAt: string; createdByUserId: number; productionManagerUserId: number | null }>();
       if (!existing) return Response.json({ error: "Work order not found." }, { status: 404 });
+      if(!session.isAdmin&&existing.createdByUserId!==session.userId)return accessDenied("This work order belongs to another Account Manager.");
       const scope = await resolveScope(payload.data);
       const { client, bundles, addons } = scope;
       const bundle = bundles[0];
@@ -711,21 +712,21 @@ export async function POST(request: Request) {
           client_id = ?, client_name = ?, bundle_catalog_id = ?, bundle_name = ?, bundle_price = ?, bundle_inputs_json = ?, bundle_outputs_json = ?, bundles_json = ?,
           addon_catalog_id = ?, addon_name = ?, addon_price = ?, addon_inputs_json = ?, addon_outputs_json = ?, addons_json = ?,
           work_date = ?, photographer_name = ?, model_name = ?, location = ?, call_time = ?, production_options_json = ?,
-          account_note = ?, production_note = ?, operation_note = ?, draft_invoice_id = COALESCE(draft_invoice_id, ?), updated_at = CURRENT_TIMESTAMP
+          content_note=COALESCE(?,content_note),content_references_json=COALESCE(?,content_references_json),account_note = ?, production_note = ?, operation_note = ?, draft_invoice_id = COALESCE(draft_invoice_id, ?), updated_at = CURRENT_TIMESTAMP
         WHERE id = ?`)
         .bind(payload.data.clientId, client.name, bundle.catalogId, bundle.name, bundle.price, JSON.stringify(bundle.inputs), JSON.stringify(bundle.outputs), JSON.stringify(bundles),
           primaryAddon?.catalogId ?? null, primaryAddon?.name ?? "", primaryAddon?.price ?? 0, JSON.stringify(primaryAddon?.inputs ?? []), JSON.stringify(primaryAddon?.outputs ?? []), JSON.stringify(addons),
           payload.data.workDate, firstOption(options, "photographer"), firstOption(options, "model"), firstOption(options, "location") || firstOption(options, "studio"),
-          payload.data.callTime, JSON.stringify(options), payload.data.accountNote, payload.data.productionNote, payload.data.operationNote, syncedDraftInvoice?.id ?? null, payload.id).run();
+          payload.data.callTime, JSON.stringify(options),payload.data.contentNote??null,payload.data.contentReferences?JSON.stringify(payload.data.contentReferences):null, payload.data.accountNote, payload.data.productionNote, payload.data.operationNote, syncedDraftInvoice?.id ?? null, payload.id).run();
       if (Number(updated.meta.changes) !== 1) return Response.json({ error: "Work order not found." }, { status: 404 });
       const workflowRecipients = existing.finalApprovedAt
         ? []
-        : await workflowRecipientUserIds("production_manager", session.userId);
-      const recipients = [...new Set([existing.createdByUserId, ...(existing.productionManagerUserId ? [existing.productionManagerUserId] : []), ...workflowRecipients])]
+        : await administratorUserIds(session.userId);
+      const recipients = [...new Set([existing.createdByUserId, ...workflowRecipients])]
         .filter((userId) => userId !== session.userId);
       await notifyUsers(recipients, {
         type: "work_order_manager_edited",
-        title: `${codeFor(payload.id)} updated by ${role === "administrator" ? "Administrator" : "Operations"}`,
+        title: `${codeFor(payload.id)} updated by ${role === "administrator" ? "Administrator" : "Account Manager"}`,
         message: `${displayName(session)} corrected ${client.name}'s work order without changing its approval stage.`,
         targetView: "work-order",
         entityId: payload.id,
@@ -735,7 +736,7 @@ export async function POST(request: Request) {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create an invoice.");
       const order = (await getProductionState(session)).orders.find(order => order.id === payload.id);
       if (!order) return Response.json({error:"Work order not found."},{status:404});
-      if (order.status !== "final_approved") return Response.json({error:"Production must approve the order first."},{status:409});
+      if (order.status !== "final_approved") return Response.json({error:"Complete the work-order details first."},{status:409});
       const existing = await database.prepare("SELECT id FROM documents WHERE production_work_order_id = ?").bind(order.id).first<{id:number}>();
       const invoice = existing ?? await ensureDraftInvoice({workOrderId:order.id,createdByUserId:session.userId,createdByName:displayName(session),clientId:order.clientId,workDate:order.workDate,accountNote:order.accountNote,productionNote:order.productionNote,operationNote:order.operationNote,options:order.productionOptions,scope:{client: {name:order.clientName,agencyKey:(await database.prepare("SELECT agency_key AS agencyKey FROM clients WHERE id = ?").bind(order.clientId).first<{agencyKey:string}>())?.agencyKey || "fmg"},bundles:order.bundles,addons:order.addons}});
       await database.prepare("UPDATE production_work_orders SET draft_invoice_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(invoice.id,order.id).run();

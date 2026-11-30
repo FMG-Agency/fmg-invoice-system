@@ -124,17 +124,19 @@ function TaskModal({ eyebrow, title, description, onClose, children }: { eyebrow
 export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToast:(message:string)=>void}) {
   const [month,setMonth]=useState(()=>{const now=cairoLocalParts();return now.year+"-"+now.month;});
   return <>
-    {standard && <label className={styles.monthPicker}>Calendar month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label>}
-    <TaskWorkspace key={standard?month:"regular"} month={standard?month:""} showToast={showToast}/>
+    {<label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label>}
+    <TaskWorkspace key={(standard?"plans":"all")+month} month={month} combined={!standard} showToast={showToast}/>
   </>;
 }
 
-export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
-  const endpoint=month?"/api/tasks?month="+month:"/api/tasks";
+export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
+  const endpoint=month?"/api/tasks?month="+month+(combined?"&view=all":""):"/api/tasks";
   const [state, setState] = useState<TasksState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editing,setEditing]=useState<AgencyTask|null>(null);
+  const [kindFilter,setKindFilter]=useState("all");
+  const [sortDirection,setSortDirection]=useState("desc");
   const [preview,setPreview]=useState<string|null>(null);
   const [rejection,setRejection]=useState<{taskId:number;userId:number;name:string}|null>(null);
   const [revisionNote,setRevisionNote]=useState("");
@@ -142,7 +144,7 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
   const [createOpen, setCreateOpen] = useState(Boolean(plan));
   const [draft, setDraft] = useState<TaskDraft>(()=>plan?{...blankDraft(),title:plan.title,startAt:plan.startAt,deadlineAt:plan.deadlineAt,assignedUserId:plan.designerId}:blankDraft());
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
-  const [scope, setScope] = useState<"all" | "mine" | "created" | "submitted" | "review">(month?"all":"mine");
+  const [scope, setScope] = useState<"all" | "mine" | "created" | "submitted" | "review" | "assigned" | "account_review" | "admin_review">(month?"all":"mine");
   const [dailyDate, setDailyDate] = useState(() => {
     const parts = cairoLocalParts();
     return `${parts.year}-${parts.month}-${parts.day}`;
@@ -254,12 +256,16 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
   }, [state]);
 
   const filteredTasks = useMemo(() => state.tasks.filter((task) => {
+    if(kindFilter==="plans"&&!task.planTask||kindFilter==="regular"&&task.planTask)return false;
+    if(scope==="assigned")return task.status==="assigned";
+    if(scope==="account_review")return task.status==="review"&&!task.creatorApproval;
+    if(scope==="admin_review")return task.status==="review"&&Boolean(task.creatorApproval);
     if (scope === "review") return task.status==="review";
     if (scope === "mine") return task.assignedUsers.some(a => a.id === state.userId);
     if (scope === "created") return task.createdByUserId === state.userId;
     if (scope === "submitted") return (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted";
     return true;
-  }), [scope, state]);
+  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope, state,kindFilter,sortDirection]);
 
   const dailyTasks = useMemo(() => state.tasks.filter((task) => taskTouchesDate(task, dailyDate) && (dailyEmployee === "all" || task.assignedUsers.some(a => a.id === Number(dailyEmployee)))).map(task => dailyEmployee === "all" ? task : personalTask(task, Number(dailyEmployee))), [dailyDate, dailyEmployee, state.tasks]);
   const dailyGroups = useMemo(() => {
@@ -290,11 +296,11 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
 
   return <div className={styles.workspace}>
     {!plan && <>
-    {month ? <PlanCalendar month={month} tasks={state.tasks} loading={loading} onOpen={id=>{
+    {month && !combined ? <PlanCalendar month={month} tasks={state.tasks} loading={loading} onOpen={id=>{
       setScope("all");setExpanded(current=>new Set(current).add(id));
       requestAnimationFrame(()=>document.getElementById("task-"+id)?.scrollIntoView({block:"center",behavior:"smooth"}));
     }}/> : <section className={styles.hero}>
-      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>Daily work, clear ownership.</h2><p>Assign detailed work, keep every reference together, and measure delivery against the exact deadline.</p></div>
+      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>This month’s tasks, in one place.</h2><p>Assign detailed work, keep every reference together, and measure delivery against the exact deadline.</p></div>
       {state.canCreate && <div className={styles.assignActions}><button type="button" className={styles.createButton} onClick={openCreate}><Plus size={17} /> Assign a task</button><button type="button" className={styles.createButton} onClick={()=>setPlanOpen(true)}><CalendarDays size={17}/> Assign plan task</button></div>}
       <div className={styles.stats}>
         <article><span><UserRound size={18} /></span><div><small>MY OPEN TASKS</small><strong>{stats.mine}</strong></div></article>
@@ -314,14 +320,16 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
     </section>}
 
     <section className={styles.taskPanel}>
-      <header><div><span>{month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>Open a task to see its brief, grid direction, references, and submission status.</p></div><div className={styles.scopeFilters}>
+      <header><div><span>{combined?"MONTHLY TASK WORKSPACE":month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{combined?"Tasks · "+month:month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>Open a task to see its brief, grid direction, references, and submission status.</p></div><div className={styles.scopeFilters}>
         <button className={scope === "mine" ? styles.activeFilter : ""} onClick={() => setScope("mine")}>Assigned to me <span>{state.tasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId)).length}</span></button>
         {state.canCreate && <button className={scope === "created" ? styles.activeFilter : ""} onClick={() => setScope("created")}>Created by me <span>{state.tasks.filter((task) => task.createdByUserId === state.userId).length}</span></button>}
         {(month || state.canViewDaily) && <button className={scope === "all" ? styles.activeFilter : ""} onClick={() => setScope("all")}>All <span>{state.tasks.length}</span></button>}
+        <button className={scope==="assigned"?styles.activeFilter:""} onClick={()=>setScope("assigned")}>In progress</button><button className={scope==="account_review"?styles.activeFilter:""} onClick={()=>setScope("account_review")}>1 · Account Manager review</button><button className={scope==="admin_review"?styles.activeFilter:""} onClick={()=>setScope("admin_review")}>2 · Administrator review</button>
         <button className={scope === "review" ? styles.activeFilter : ""} onClick={()=>setScope("review")}>Awaiting approvals <span>{state.tasks.filter(task=>task.status==="review").length}</span></button>
         <button className={scope === "submitted" ? styles.activeFilter : ""} onClick={() => setScope("submitted")}>Submitted <span>{state.tasks.filter((task) => (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted").length}</span></button>
       </div></header>
 
+      <div className={styles.dailyFilters}><label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value)}><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label><span>{filteredTasks.length} tasks shown</span></div>
       {loading ? <div className={styles.loading}><LoaderCircle size={28} /><strong>Loading tasks…</strong></div> : filteredTasks.length ? <div className={styles.taskList}>{filteredTasks.map((task) => {
         const open = expanded.has(task.id);
         const mine = task.assignedUsers.some(person => person.id === state.userId);
@@ -329,7 +337,7 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
         return <article id={`task-${task.id}`} key={task.id} className={`${styles.taskCard} ${task.planTask ? styles.planCard : ""} ${displayTask.liveLateMinutes && displayTask.status === "assigned" ? styles.overdueCard : ""}`}>
           <button type="button" className={styles.taskToggle} onClick={() => toggleTask(task.id)} aria-expanded={open}>
             <span className={displayTask.status === "submitted" ? styles.doneIcon : displayTask.liveLateMinutes ? styles.lateIcon : styles.progressIcon}>{displayTask.status === "submitted" ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}</span>
-            <span className={styles.taskIdentity}><small>{task.planTask && <b className={styles.planBadge}>Client plan</b>} #{String(task.id).padStart(4, "0")} · {task.assignedUsers.map(a => a.displayName).join(", ")}</small><strong>{task.title}</strong><em>Assigned by {task.createdByName} · {task.status === "submitted" ? "Completed" : task.status==="review" ? "Awaiting sender and administrator approvals" : `${task.submissions.length}/${task.assignedUsers.length} delivered`}{mine && displayTask.status === "submitted" && task.status !== "submitted" ? " · Your part is done — waiting for teammates" : ""}</em></span>
+            <span className={styles.taskIdentity}><small>{task.planTask && <b className={styles.planBadge}>Client plan</b>} #{String(task.id).padStart(4, "0")} · {task.assignedUsers.map(a => a.displayName).join(", ")}</small><strong>{task.title}</strong><em>Assigned by {task.createdByName} · {task.status === "submitted" ? "Completed" : task.status==="review" ? (task.creatorApproval?"Stage 2 · Administrator review":"Stage 1 · Account Manager review") : `${task.submissions.length}/${task.assignedUsers.length} delivered`}{mine && displayTask.status === "submitted" && task.status !== "submitted" ? " · Your part is done — waiting for teammates" : ""}</em></span>
             <span className={styles.schedule}><small>START</small><strong>{dateTimeLabel(task.startAt)}</strong></span>
             <span className={styles.schedule}><small>DEADLINE</small><strong>{dateTimeLabel(task.deadlineAt)}</strong></span>
             <span className={`${styles.statusBadge} ${displayTask.status === "submitted" ? styles.doneText : displayTask.liveLateMinutes ? styles.lateText : styles.openText}`}>{statusCopy(displayTask)}</span>
@@ -349,14 +357,14 @@ export function TaskWorkspace({month,showToast,plan}:{month:string;showToast:(me
                 const delivery = task.submissions.find(item => item.userId === person.id);
                 return <article key={person.id}><header><strong>{person.displayName}</strong><span>{delivery ? "Delivered" : "Pending"}</span></header><p>{person.part || person.roleLabel}</p>
                   {delivery ? <><p><strong>{delivery.part || "Assigned part"}</strong></p><p>{dateTimeLabel(delivery.submittedAt)} · {delivery.lateMinutes ? `${durationLabel(delivery.lateMinutes)} late` : "On time"}</p><p>Delivery: {delivery.method === "flash_drive" ? "Flash drive / USB" : delivery.method === "other" ? "Other" : "Link"}</p>{delivery.notes && <p>{delivery.notes}</p>}{delivery.url && <div className={styles.deliveryActions}><button type="button" onClick={()=>setPreview(delivery.url)}>Preview</button><a href={delivery.url} target="_blank" rel="noopener noreferrer">Open link ↗</a></div>}
-                  {(state.role==="administrator" || task.createdByUserId===state.userId) && <button type="button" className={styles.rejectButton} disabled={saving} onClick={()=>{setRevisionNote("");setRejection({taskId:task.id,userId:person.id,name:person.displayName});}}>Reject / request changes</button>}</> : <p>{task.liveLateMinutes ? `Overdue by ${durationLabel(task.liveLateMinutes)}` : "Waiting for delivery"}</p>}
+                  {((state.role==="administrator" && Boolean(task.creatorApproval)) || task.createdByUserId===state.userId) && <button type="button" className={styles.rejectButton} disabled={saving} onClick={()=>{setRevisionNote("");setRejection({taskId:task.id,userId:person.id,name:person.displayName});}}>Reject / request changes</button>}</> : <p>{task.liveLateMinutes ? `Overdue by ${durationLabel(task.liveLateMinutes)}` : "Waiting for delivery"}</p>}
                 </article>;
               })}
             </section>
             {task.reviewRequired && <section className={styles.deliveries}><h3>Completion approvals</h3>
-              <p>Task sender: {task.creatorApproval || "Pending"}</p><p>Administrator: {task.adminApproval || "Pending"}</p>
+              <p>1 · Account Manager / sender: {task.creatorApproval || "Pending"}</p><p>2 · Administrator: {!task.creatorApproval?"Waiting for stage 1":task.adminApproval || "Pending"}</p>
               {task.status==="review" && task.createdByUserId===state.userId && !task.creatorApproval && <button className={styles.saveButton} disabled={saving} onClick={()=>void mutate({action:"approve",id:task.id,role:"creator"})}>Approve as task sender</button>}
-              {task.status==="review" && state.role==="administrator" && !task.adminApproval && <button className={styles.saveButton} disabled={saving} onClick={()=>void mutate({action:"approve",id:task.id,role:"admin"})}>Approve as administrator</button>}
+              {task.status==="review" && state.role==="administrator" && Boolean(task.creatorApproval) && !task.adminApproval && <button className={styles.saveButton} disabled={saving} onClick={()=>void mutate({action:"approve",id:task.id,role:"admin"})}>Approve as administrator</button>}
             </section>}
             <footer>{(state.role === "administrator" || task.createdByUserId===state.userId)&&<button type="button" disabled={saving} onClick={()=>openEdit(task)}><Pencil size={14}/> Edit task</button>}{state.role === "administrator" && <button type="button" className={styles.deleteTaskButton} disabled={saving} onClick={() => void deleteTask(task)}><Trash2 size={14} /> Delete task</button>}
               {task.status === "submitted" && !task.submissions.length && task.submissionUrl && <a href={task.submissionUrl} target="_blank" rel="noopener noreferrer">Open historical submitted link</a>}

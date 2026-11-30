@@ -305,12 +305,12 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(permissions, /key: "production"/);
   assert.match(component, /label: "Production"/);
   assert.match(component, /permission: "production"/);
-  assert.match(workOrder, /Approve & send to Production/);
-  assert.match(workOrder, /Approve work order/);
+  assert.match(workOrder, /Save work order/);
+  assert.match(workOrder, /Complete & approve/);
   assert.match(workOrder, /Convert to invoice/);
-  assert.match(workOrder, /cannot edit or cancel/i);
+  assert.match(workOrder, /edit the brief and complete/);
   assert.match(workOrder, /Account Manager note/);
-  assert.match(workOrder, /Production Manager note/);
+  assert.match(workOrder, /Shoot resources note/);
   assert.match(workOrder, /Previous operations note/);
   assert.match(workOrder, /Add option/);
   assert.match(workOrder, /Photographer/);
@@ -328,7 +328,7 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(workOrder, /Search by client, order code, bundle, or manager/);
   assert.match(workOrder, /WORK ORDER TOTAL/);
   assert.match(workOrder, /PRODUCTION RESOURCES/);
-  assert.match(workOrder, /Waiting for completion/);
+  assert.match(workOrder, /Awaiting Account Manager completion/);
   assert.match(workOrderStyles, /\.orderGrid \{[^}]*display: grid; grid-template-columns: 1fr/);
   assert.match(workOrderStyles, /\.workflowTrack/);
   assert.match(workOrderStyles, /\.orderToolbar/);
@@ -362,10 +362,10 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(workOrder, /previewOrder\.addons\.map/);
   assert.match(workOrder, /completing\.addons\.map/);
   assert.match(productionApi, /role !== "account_manager" && role !== "administrator"/);
-  assert.match(productionApi, /role !== "production_manager" && role !== "administrator"/);
-  assert.match(productionApi, /role !== "operation_manager" && role !== "administrator"/);
+  assert.doesNotMatch(productionApi, /role !== "production_manager" && role !== "administrator"/);
+
   assert.match(workOrder, /state\.role === "account_manager" \|\| state\.role === "administrator"/);
-  assert.match(workOrder, /state\.role === "production_manager" \|\| state\.role === "administrator"/);
+  assert.doesNotMatch(workOrder, /state\.role === "production_manager" \|\| state\.role === "administrator"/);
   assert.doesNotMatch(productionApi, /role === "operation_manager"[\s\S]{0,120}pending_operations/);
   assert.match(productionApi, /action: z\.literal\("finalApprove"\)/);
   assert.match(productionApi, /WHERE id = \? AND status = 'pending_production'/);
@@ -380,7 +380,7 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(productionApi, /inputs: data\.bundles\[index\]\.inputs/);
   assert.match(productionApi, /outputs: data\.bundles\[index\]\.outputs/);
   assert.match(productionApi, /action: z\.literal\("managerEdit"\)/);
-  assert.match(productionApi, /Only an Operation Manager or administrator can edit work orders/);
+  assert.match(productionApi, /Only the responsible Account Manager or administrator can edit work orders/);
   assert.match(productionApi, /without changing its approval stage/);
   assert.match(productionApi, /existing\.status === "Draft"/);
   assert.match(productionApi, /total = \? - COALESCE\(discount, 0\) \+ COALESCE\(tax, 0\)/);

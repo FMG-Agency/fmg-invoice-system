@@ -5,7 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
-test('isolated Account (with content) → Production workflow; device ownership and delivery failures', async () => {
+test('isolated Account Manager owned work order workflow; device ownership and delivery failures', async () => {
   // Never load .env.local, contact production, or generate VAPID keys in this test.
   process.env.TURSO_DATABASE_URL = 'file::memory:';
   delete process.env.TURSO_AUTH_TOKEN;
@@ -45,26 +45,27 @@ test('isolated Account (with content) → Production workflow; device ownership 
   assert.deepEqual(body.orders[0].contentReferences,['https://example.com/moodboard']);
   const id = body.orders[0].id;
   const completePayload={action:'complete',id,data:{callTime:'13:00',options:[{id:'location',type:'location',name:'Studio',price:0,billingMode:'included'}],productionNote:''}};
-  assert.equal((await app.createOrder(request(completePayload))).status,403);
-  for(const [userId,roleLabel] of [[106,'Content Creator'],[103,'Operation Manager']]) {
+  for(const [userId,roleLabel] of [[106,'Content Creator'],[103,'Operation Manager'],[102,'Production Manager']]) {
     globalThis.fmgTestSession={...globalThis.fmgTestSession,userId,roleLabel};
     assert.equal((await app.createOrder(request(completePayload))).status,403);
   }
-  globalThis.fmgTestSession={...globalThis.fmgTestSession,userId:102,roleLabel:'Production Manager'};
+  globalThis.fmgTestSession={...globalThis.fmgTestSession,userId:101,roleLabel:'Account Manager'};
   const productionResult=await app.createOrder(request(completePayload));
   assert.equal(productionResult.status,200);
   assert.equal((await productionResult.json()).orders.find(order=>order.id===id).status,'final_approved');
   assert.equal((await app.createOrder(request(completePayload))).status,409);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM documents WHERE production_work_order_id=?').bind(id).first()).n,0);
   const approved=await db.prepare("SELECT user_id FROM system_notifications WHERE type='work_order_final_approved'").all();
-  assert.deepEqual(approved.results.map(row=>row.user_id),[101]);
+  assert.deepEqual(approved.results.map(row=>row.user_id),[]);
+  await app.notifyUsers([101],{type:'task_assigned',title:'Fixture',message:'Test only',targetView:'tasks'});
   globalThis.fmgTestSession={...globalThis.fmgTestSession,userId:101,roleLabel:'Account Manager'};
   const delivered = await db.prepare("SELECT user_id, type, entity_id FROM system_notifications WHERE type='work_order_pending_production'").all();
   assert.equal(delivered.results.length, 1);
-  assert.equal(delivered.results[0].user_id, 102);
+  assert.equal(delivered.results[0].user_id, 104);
   assert.ok(delivered.results[0].entity_id > 0);
   assert.equal((await app.getNotificationsState(101)).unreadCount, 1);
-  assert.equal((await app.getNotificationsState(102)).unreadCount, 1);
+  assert.equal((await app.getNotificationsState(102)).unreadCount, 0);
+  await app.notifyUsers([102], {type:'task_assigned',title:'Fixture',message:'Test only',targetView:'tasks'});
   assert.equal((await app.getNotificationsState(102)).pushConfigured, false);
 
   await db.prepare("INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (102, 'https://push.invalid/fixture', 'fixture', 'fixture')").run();

@@ -226,6 +226,8 @@ export async function taskAssignees(session: AuthSession): Promise<TaskAssignee[
 }
 
 export async function getTasksState(session: AuthSession, calendar?: string): Promise<TasksState> {
+  const combined=Boolean(calendar?.startsWith("all:"));
+  calendar=calendar?.replace(/^all:/,"");
   const role = taskWorkflowRole(session);
   const assignedAccess = "(t.assigned_user_id = ? OR EXISTS (SELECT 1 FROM json_each(t.assigned_users_json) a WHERE json_extract(a.value, '$.id') = ?))";
   let accessWhere = role === "administrator" || role === "operation_manager"
@@ -239,9 +241,10 @@ export async function getTasksState(session: AuthSession, calendar?: string): Pr
     const [year,month] = calendar.split("-").map(Number);
     const planner = !session.isAdmin && await database.prepare("SELECT 1 FROM portal_planners WHERE user_id=?").bind(session.userId).first();
     if (planner) {
-      accessWhere = `(t.assigned_user_id=${Number(session.userId)} OR EXISTS (SELECT 1 FROM portal_client_managers m WHERE m.client_id=CAST(t.plan_slot AS INTEGER) AND m.manager_id IN (SELECT ${Number(session.userId)} UNION SELECT manager_id FROM portal_shared_managers WHERE user_id=${Number(session.userId)})))`;
+      const plannerAccess = `(t.assigned_user_id=${Number(session.userId)} OR EXISTS (SELECT 1 FROM portal_client_managers m WHERE m.client_id=CAST(t.plan_slot AS INTEGER) AND m.manager_id IN (SELECT ${Number(session.userId)} UNION SELECT manager_id FROM portal_shared_managers WHERE user_id=${Number(session.userId)})))`;
+      accessWhere=combined?`(${accessWhere} OR (t.plan_slot<>'' AND ${plannerAccess}))`:plannerAccess;
     }
-    selection = ` AND t.plan_slot LIKE '%/${year}/${month}/%'`;
+    selection = combined?` AND ((t.plan_slot='' AND substr(t.start_at,1,7)<='${calendar}' AND substr(t.deadline_at,1,7)>='${calendar}') OR t.plan_slot LIKE '%/${year}/${month}/%')`:` AND t.plan_slot LIKE '%/${year}/${month}/%'`;
   }
   const query = database.prepare(`SELECT (SELECT json_group_array(json_object('userId',r.user_id,'reviewer',r.reviewer_name,'note',r.note,'date',r.created_at,'delivery',r.delivery_json)) FROM task_revisions r WHERE r.task_id=t.id) AS revisionsJson, (SELECT json_group_array(json_object('userId',s.user_id,'userName',s.user_name,'part',s.part,'method',s.method,'url',s.url,'notes',s.notes,'submittedAt',s.submitted_at,'lateMinutes',s.late_minutes)) FROM task_submissions s WHERE s.task_id=t.id) AS submissionsJson, t.grid_post_notes_json AS gridPostNotesJson, t.task_notes AS taskNotes, t.grid_cells_json AS gridCellsJson, t.assigned_users_json AS assignedUsersJson, t.submission_method AS submissionMethod, t.submission_notes AS submissionNotes, t.submitted_by_name AS submittedByName, t.review_required AS reviewRequired,t.creator_approval AS creatorApproval,t.admin_approval AS adminApproval,t.id, t.plan_slot AS planSlot, t.title, t.details, t.brief, t.grid_notes AS gridNotes,
       t.references_json AS referencesJson, t.start_at AS startAt, t.deadline_at AS deadlineAt,
@@ -251,7 +254,7 @@ export async function getTasksState(session: AuthSession, calendar?: string): Pr
       t.submission_url AS submissionUrl, t.submitted_at AS submittedAt, t.late_minutes AS lateMinutes,
       t.created_at AS createdAt, t.updated_at AS updatedAt
     FROM agency_tasks t WHERE ${accessWhere}${selection}
-    ORDER BY CASE t.status WHEN 'assigned' THEN 0 ELSE 1 END, t.deadline_at ASC, t.id DESC
+    ORDER BY t.created_at DESC, t.id DESC
     LIMIT 1000`);
   const rows = !accessWhere.includes("?")
     ? await query.all<Record<string, unknown>>()

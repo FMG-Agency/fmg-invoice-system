@@ -50,6 +50,8 @@ type ProductionDraft = {
 };
 
 type OperationDraft = {
+  contentNote:string;
+  contentReferences:string[];
   clientId: number;
   bundles: ProductionWorkOrderBundle[];
   addons: ProductionWorkOrderAddon[];
@@ -105,7 +107,7 @@ function productionOptionPrice(option: ProductionCostOption) {
 }
 
 function operationDraftFrom(order: ProductionWorkOrder): OperationDraft {
-  return {
+  return {contentNote:order.contentNote,contentReferences:order.contentReferences,
     clientId: order.clientId,
     bundles: order.bundles.map((bundle) => ({ ...bundle, inputs: [...bundle.inputs], outputs: [...bundle.outputs] })),
     addons: order.addons.map((addon) => ({ ...addon, inputs: [...addon.inputs], outputs: [...addon.outputs] })),
@@ -345,7 +347,7 @@ function createdDate(value: string) {
 
 function statusLabel(order: ProductionWorkOrder) {
   if (order.status === "pending_content") return "Waiting for Content Creator";
-  if (order.status === "pending_production") return "Waiting for Production Manager";
+  if (order.status === "pending_production") return "Awaiting Account Manager completion";
   if (order.status === "pending_operations") return "Waiting for Operation Manager";
   return "Final approved";
 }
@@ -467,8 +469,8 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     });
   }, [dateFrom, dateTo, filter, searchQuery, sortOrder, sortDirection, state.orders]);
   const canCreate = state.role === "account_manager" || state.role === "administrator";
-  const canComplete = state.role === "production_manager" || state.role === "administrator";
-  const canManagerEdit = state.role === "operation_manager" || state.role === "administrator";
+  const canComplete = state.role === "account_manager" || state.role === "administrator";
+  const canManagerEdit = canCreate;
 
   function toggleOrderDetails(orderId: number) {
     setExpandedOrderIds((current) => current.includes(orderId)
@@ -492,14 +494,14 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   async function createOrder(event: React.FormEvent) {
     event.preventDefault();
     if (!accountDraft.clientId || !accountDraft.bundles.length || !accountDraft.workDate) return showToast("Choose the client, at least one bundle, and production date.");
-    const confirmed = window.confirm("تأكيد إرسال أمر الشغل؟ بعد الإرسال لن يمكنك تعديله أو إلغاؤه، وسيصل إلى Production Manager.\n\nConfirm submission? You cannot edit or cancel this work order after sending it.");
+    const confirmed = window.confirm("حفظ أمر الشغل؟ يمكنك تعديل التفاصيل واستكمال الموارد بعد الحفظ.");
     if (!confirmed) return;
     try {
       await mutate({ action: "create", data: {...accountDraft,contentReferences:accountDraft.contentReferences.map(value => value.trim()).filter(Boolean)} });
       setAccountDraft(blankAccountDraft());
       setCreateOpen(false);
       setFilter("all");
-      showToast("Work order approved and sent to Production. It is now locked.");
+      showToast("Work order saved. Complete the shoot resources when ready.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not submit the work order.");
     }
@@ -514,14 +516,14 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     event.preventDefault();
     if (!completing) return;
     if (!productionDraft.options.length) return showToast("Add at least one production option.");
-    const confirmed = window.confirm("تأكيد اعتماد بيانات الإنتاج؟ سيتم إكمال أمر الشغل بدون إنشاء فاتورة تلقائيًا.\n\nConfirm production approval? This action is final and cannot be edited or cancelled.");
+    const confirmed = window.confirm("اعتماد أمر الشغل؟ لن يتم إنشاء فاتورة تلقائيًا، ويمكنك تعديله لاحقًا.");
     if (!confirmed) return;
     try {
       await mutate({ action: "complete", id: completing.id, data: productionDraft });
       setCompleting(null);
       setProductionDraft(blankProductionDraft());
       setFilter("final_approved");
-      showToast("Production approved. Use Convert to invoice when you are ready to create an invoice.");
+      showToast("Work order ready. Use Convert to invoice when needed.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not approve the production details.");
     }
@@ -609,21 +611,21 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
 
   return <section className={styles.workspace}>
     <div className={styles.workflowHeader}>
-      <div className={styles.roleCard}><span><FileCheck2 size={18} /></span><div><small>YOUR WORKFLOW ROLE</small><strong>{roleLabel(state.role)}</strong><p>Account Manager prepares the brief; Production approves the shoot resources.</p></div></div>
+      <div className={styles.roleCard}><span><FileCheck2 size={18} /></span><div><small>YOUR WORKFLOW ROLE</small><strong>{roleLabel(state.role)}</strong><p>Account Manager owns the brief, shoot resources and final work order.</p></div></div>
       <div className={styles.stageStats}>
-        <article><span className={styles.pendingDot} /><div><small>PRODUCTION INBOX</small><strong>{state.pendingProductionCount}</strong></div></article>
+        <article><span className={styles.pendingDot} /><div><small>TO COMPLETE</small><strong>{state.pendingProductionCount}</strong></div></article>
 
         <article><span className={styles.readyDot} /><div><small>FINAL APPROVED</small><strong>{state.finalApprovedCount}</strong></div></article>
       </div>
       {canCreate && <button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={16} /> New work order</button>}
     </div>
 
-    {state.role === "viewer" && <div className={styles.roleWarning}><LockKeyhole size={21} /><div><strong>Production role is not configured</strong><p>Ask the administrator to set this account&apos;s role to Account Manager or Production Manager.</p></div></div>}
+    {state.role === "viewer" && <div className={styles.roleWarning}><LockKeyhole size={21} /><div><strong>Production role is not configured</strong><p>Ask the administrator to set this account&apos;s role to Account Manager.</p></div></div>}
 
     <section className={styles.inboxPanel}>
-      <div className={styles.inboxHeading}><div><span>PRODUCTION PIPELINE</span><h2>Media Guide work orders</h2><p>Account Manager · scope, references & notes → Production · resources & approval</p></div><div className={styles.filters}>
+      <div className={styles.inboxHeading}><div><span>PRODUCTION PIPELINE</span><h2>Media Guide work orders</h2><p>Account Manager · scope, references, resources and completion</p></div><div className={styles.filters}>
         <button className={filter === "all" ? styles.active : ""} onClick={() => setFilter("all")}>All <span>{state.orders.length}</span></button>
-        <button className={filter === "pending_production" ? styles.active : ""} onClick={() => setFilter("pending_production")}>Production <span>{state.pendingProductionCount}</span></button>
+        <button className={filter === "pending_production" ? styles.active : ""} onClick={() => setFilter("pending_production")}>To complete <span>{state.pendingProductionCount}</span></button>
         <button className={filter === "final_approved" ? styles.active : ""} onClick={() => setFilter("final_approved")}>Final <span>{state.finalApprovedCount}</span></button>
       </div></div>
 
@@ -665,17 +667,14 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
             <div className={styles.totalScope}><CircleDollarSign size={17} /><span><small>WORK ORDER TOTAL</small><strong>{money(order.workOrderTotal)}</strong><em>{order.productionOptionsTotal ? `${money(order.productionOptionsTotal)} extra production` : "No extra production cost"}</em></span></div>
           </div>
 
-          <div className={styles.workflowTrack} aria-label="Work-order approval route">
-            <div className={styles.stepComplete}><i>1</i><span><small>ACCOUNT</small><strong>{order.createdByName || "Account Manager"}</strong><em>Submitted</em></span></div><ArrowRight size={15} />
-            <div className={pending ? styles.stepCurrent : styles.stepComplete}><i>2</i><span><small>PRODUCTION</small><strong>{order.productionManagerName || "Production Manager"}</strong><em>{pending ? "Waiting for completion" : "Approved"}</em></span></div>
-          </div>
+          <div className={styles.workflowTrack} aria-label="Work-order owner"><div className={pending?styles.stepCurrent:styles.stepComplete}><i>1</i><span><small>ACCOUNT MANAGER</small><strong>{order.createdByName||'Account Manager'}</strong><em>{pending?'Complete shoot details':'Work order ready'}</em></span></div></div>
 
           <ContentBrief order={order} />
           {order.accountNote && <p className={styles.cardNote}><NotebookPen size={14} /><span><strong>Account note</strong>{order.accountNote}</span></p>}
           {!pending && !pendingContent && <section className={styles.productionSummary}><header><span><UsersRound size={15} /> PRODUCTION RESOURCES</span><strong>{order.productionOptions.length} assigned</strong></header><div>{order.productionOptions.slice(0, 5).map((option) => <span key={option.id}><small>{optionLabels[option.type]}</small><strong>{option.name}</strong><em>{option.billingMode === "extra" ? `${money(option.price)} extra` : "Included"}</em></span>)}{order.productionOptions.length > 5 && <span className={styles.moreResources}><strong>+{order.productionOptions.length - 5}</strong><small>more resources</small></span>}</div></section>}
           {finalApproved && order.draftInvoiceCode && <div className={styles.invoiceDraftBadge}><FileCheck2 size={15} /><span><small>DRAFT INVOICE CREATED</small><strong>{order.draftInvoiceCode}</strong></span></div>}
           <footer>
-            <small>{pendingContent ? "Waiting for content references and notes" : pending ? `Submitted ${order.accountSubmittedAt.slice(0, 10)}` : pendingOperations ? `Production approved by ${order.productionManagerName}` : `Approved by ${order.productionManagerName || order.operationManagerName}`}</small>
+            <small>{pendingContent ? "Waiting for content references and notes" : pending ? `Submitted ${order.accountSubmittedAt.slice(0, 10)}` : pendingOperations ? `Previously approved by ${order.productionManagerName}` : `Approved by ${order.productionManagerName || order.operationManagerName}`}</small>
             <div>
               {pending && canComplete && <button className={styles.completeButton} onClick={() => openCompletion(order)}><FileCheck2 size={15} /> Complete & approve</button>}
               {canManagerEdit && <button className={styles.previewButton} onClick={() => openAdminEdit(order)}><Pencil size={15} /> Edit work order</button>}
@@ -687,7 +686,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           </footer>
           </div>}
         </article>;
-      })}</div> : <div className={styles.empty}><Inbox size={27} /><h3>No work orders in this view</h3><p>{canCreate ? "Create the first Media Guide work order and send it to Production." : "New work orders will appear here when they reach your workflow stage."}</p>{canCreate && <button className="small-primary" onClick={() => setCreateOpen(true)}><Plus size={15} /> New work order</button>}</div>}
+      })}</div> : <div className={styles.empty}><Inbox size={27} /><h3>No work orders in this view</h3><p>{canCreate ? "Create a work order, then complete its shoot details." : "New work orders will appear here when they reach your workflow stage."}</p>{canCreate && <button className="small-primary" onClick={() => setCreateOpen(true)}><Plus size={15} /> New work order</button>}</div>}
     </section>
 
     {previewOrder && <div className={styles.previewModalLayer} role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !downloadingPdf && setPreviewOrder(null)}>
@@ -707,7 +706,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
             </div></section>
             <section className={styles.formSection}><div className={styles.sectionHeading}><span>03</span><div><strong>Scope & pricing</strong><small>Bundles and add-on inputs, outputs, and prices</small></div></div><table className={styles.scopeTable}><thead><tr><th>TYPE</th><th>NAME</th><th>INPUTS</th><th>OUTPUTS</th><th>PRICE · EGP</th></tr></thead><tbody>{previewOrder.bundles.map((bundle) => <tr key={bundle.id}><td>BUNDLE</td><td>{bundle.name}</td><td>{bundle.inputs.join(" · ") || "—"}</td><td>{bundle.outputs.join(" · ") || "—"}</td><td>{money(bundle.price)}</td></tr>)}{previewOrder.addons.map((addon) => <tr key={addon.id}><td>{addon.catalogId ? "ADD-ON" : "CUSTOM"}</td><td>{addon.name}</td><td>{addon.inputs.join(" · ") || "—"}</td><td>{addon.outputs.join(" · ") || "—"}</td><td>{money(addon.price)}</td></tr>)}</tbody></table></section>
             <section className={styles.formSection}><div className={styles.sectionHeading}><span>04</span><div><strong>Production options</strong><small>Approved resources and their billing treatment</small></div></div><table className={styles.optionsTable}><thead><tr><th>#</th><th>OPTION</th><th>NAME / DETAILS</th><th>TREATMENT</th><th>PRICE · EGP</th></tr></thead><tbody>{previewOrder.productionOptions.map((option, index) => <tr key={option.id}><td>{index + 1}</td><td>{optionLabels[option.type]}</td><td>{option.name}</td><td><span className={option.billingMode === "extra" ? styles.extraTreatment : styles.includedTreatment}>{option.billingMode === "extra" ? "EXTRA COST" : "INCLUDED IN BUNDLE"}</span></td><td>{money(productionOptionPrice(option))}</td></tr>)}</tbody><tfoot><tr><td colSpan={4}>EXTRA PRODUCTION CHARGES</td><td>{money(previewOrder.productionOptionsTotal)}</td></tr></tfoot></table></section>
-            <section className={`${styles.formSection} ${styles.notesSection}`}><div className={styles.sectionHeading}><span>05</span><div><strong>Additional notes</strong><small>Approved shoot instructions</small></div></div><div className={styles.finalNotes}><span>NOTES</span><p><strong>Account Manager:</strong> {previewOrder.accountNote || "—"}</p><ContentBrief order={previewOrder} /><p><strong>Production Manager:</strong> {previewOrder.productionNote || "—"}</p>{previewOrder.operationNote && <p className={styles.operationNote}><strong>Previous operations note:</strong> {previewOrder.operationNote}</p>}</div></section>
+            <section className={`${styles.formSection} ${styles.notesSection}`}><div className={styles.sectionHeading}><span>05</span><div><strong>Additional notes</strong><small>Approved shoot instructions</small></div></div><div className={styles.finalNotes}><span>NOTES</span><p><strong>Account Manager:</strong> {previewOrder.accountNote || "—"}</p><ContentBrief order={previewOrder} /><p><strong>Shoot resources:</strong> {previewOrder.productionNote || "—"}</p>{previewOrder.operationNote && <p className={styles.operationNote}><strong>Previous operations note:</strong> {previewOrder.operationNote}</p>}</div></section>
           </div>
           <footer className={styles.sheetFooter}><span>FMG AGENCY<br /><strong>MEDIA GUIDE PRODUCTION</strong></span><p><small>INSTRUCTION</small>Keep this work order with the production team on the shoot day.</p><strong><small>STATUS</small>FINAL APPROVED</strong></footer>
         </article>
@@ -725,10 +724,10 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <div className={styles.wide}><AddonsEditor available={matchingAddons} selected={accountDraft.addons} bundleSelected={Boolean(accountDraft.bundles.length)} onChange={(selectedAddons) => setAccountDraft({ ...accountDraft, addons: selectedAddons })} /></div>
           <label className={styles.wide}><span>Content notes</span><textarea rows={3} maxLength={5000} value={accountDraft.contentNote} onChange={event => setAccountDraft({...accountDraft,contentNote:event.target.value})} placeholder="Creative direction and shoot instructions" /></label>
           <label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={accountDraft.contentReferences.join("\n")} onChange={event => setAccountDraft({...accountDraft,contentReferences:event.target.value.split(/\r?\n/)})} placeholder="https://…" /></label>
-          <label className={styles.wide}><span>Account Manager note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={accountDraft.accountNote} onChange={(event) => setAccountDraft({ ...accountDraft, accountNote: event.target.value })} placeholder="Add client instructions, references, or anything Production should know." /></label>
+          <label className={styles.wide}><span>Account Manager note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={accountDraft.accountNote} onChange={(event) => setAccountDraft({ ...accountDraft, accountNote: event.target.value })} placeholder="Add client instructions, references, or shoot instructions." /></label>
         </div>
-        <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final submission</strong><small>After approval, you cannot edit or cancel this work order.</small></span></div>
-        <footer><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)} disabled={saving}>Back</button><button className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} /> Sending…</> : <><Send size={16} /> Approve & send to Production</>}</button></footer>
+        <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final submission</strong><small>You can edit the brief and complete the shoot resources after saving.</small></span></div>
+        <footer><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)} disabled={saving}>Back</button><button className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} /> Sending…</> : <><Send size={16} /> Save work order</>}</button></footer>
       </form>
     </WorkflowModal>}
 
@@ -741,25 +740,25 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           {completing.bundles.map((bundle, index) => <div className={styles.wide} key={bundle.id}><CatalogDetails label={`BUNDLE ${index + 1}`} name={bundle.name} price={bundle.price} inputs={bundle.inputs} outputs={bundle.outputs} /></div>)}
           {completing.addons.map((addon, index) => <div className={styles.wide} key={addon.id}><CatalogDetails label={addon.catalogId ? `ADD-ON ${index + 1}` : `CUSTOM ${index + 1}`} name={addon.name} price={addon.price} inputs={addon.inputs} outputs={addon.outputs} /></div>)}
           <div className={styles.wide}><ProductionOptionsEditor options={productionDraft.options} crew={state.crew} modelCatalogUrl={state.modelCatalogUrl} onChange={(options) => setProductionDraft({ ...productionDraft, options })} /></div>
-          <label className={styles.wide}><span>Production Manager note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={productionDraft.productionNote} onChange={(event) => setProductionDraft({ ...productionDraft, productionNote: event.target.value })} placeholder="Add production instructions, equipment notes, or special arrangements." /></label>
+          <label className={styles.wide}><span>Shoot resources note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={productionDraft.productionNote} onChange={(event) => setProductionDraft({ ...productionDraft, productionNote: event.target.value })} placeholder="Add production instructions, equipment notes, or special arrangements." /></label>
         </div>
         <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final production approval</strong><small>Approval completes the work order. An invoice is created only with Convert to invoice. Only production options marked Extra cost are added above the selected bundle prices.</small></span></div>
         <footer><button type="button" className="secondary-button" onClick={() => setCompleting(null)} disabled={saving}>Back</button><button className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} /> Approving…</> : <><CheckCircle2 size={16} /> Approve work order</>}</button></footer>
       </form>
     </WorkflowModal>}
 
-    {adminEditing && adminDraft && <WorkflowModal title={`${state.role === "administrator" ? "Administrator" : "Operations"} edit · ${adminEditing.code}`} description={`Correct Account and Production data while keeping ${statusLabel(adminEditing)} as the current workflow stage.${adminEditing.draftInvoiceId ? " The linked Draft invoice will be synchronized." : ""}`} onClose={() => !saving && setAdminEditing(null)}>
+    {adminEditing && adminDraft && <WorkflowModal title={`${state.role === "administrator" ? "Administrator" : "Account Manager"} edit · ${adminEditing.code}`} description={`Correct Account and Production data while keeping ${statusLabel(adminEditing)} as the current workflow stage.${adminEditing.draftInvoiceId ? " The linked Draft invoice will be synchronized." : ""}`} onClose={() => !saving && setAdminEditing(null)}>
       <form className={styles.workflowForm} onSubmit={saveAdminEdit}>
         <div className={styles.formGrid}>
           <label><span>Work order type</span><select value="media_guide" disabled><option value="media_guide">Media Guide work order</option></select></label>
           <label><span>Client</span><select required value={adminDraft.clientId || ""} onChange={(event) => setAdminDraft({ ...adminDraft, clientId: Number(event.target.value) })}><option value="">Choose client</option>{state.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
           <label><span>Production date</span><input required type="date" value={adminDraft.workDate} onChange={(event) => setAdminDraft({ ...adminDraft, workDate: event.target.value })} /></label>
-          <label><span>Call time <small>Optional before Production completes</small></span><input type="time" value={adminDraft.callTime} onChange={(event) => setAdminDraft({ ...adminDraft, callTime: event.target.value })} /></label>
+          <label><span>Call time <small>Optional before completion</small></span><input type="time" value={adminDraft.callTime} onChange={(event) => setAdminDraft({ ...adminDraft, callTime: event.target.value })} /></label>
           <div className={styles.wide}><BundlesEditor available={bundles} selected={adminDraft.bundles} onChange={(selectedBundles) => setAdminDraft((current) => current ? ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }) : current)} /></div>
           <div className={styles.wide}><AddonsEditor available={adminAddons} selected={adminDraft.addons} bundleSelected={Boolean(adminDraft.bundles.length)} onChange={(selectedAddons) => setAdminDraft({ ...adminDraft, addons: selectedAddons })} /></div>
           <div className={styles.wide}><ProductionOptionsEditor options={adminDraft.options} crew={state.crew} modelCatalogUrl={state.modelCatalogUrl} onChange={(options) => setAdminDraft({ ...adminDraft, options })} /></div>
-          <label className={styles.wide}><span>Account Manager note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.accountNote} onChange={(event) => setAdminDraft({ ...adminDraft, accountNote: event.target.value })} /></label>
-          <label className={styles.wide}><span>Production Manager note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.productionNote} onChange={(event) => setAdminDraft({ ...adminDraft, productionNote: event.target.value })} /></label>
+          <label className={styles.wide}><span>Content notes</span><textarea rows={3} value={adminDraft.contentNote} onChange={e=>setAdminDraft({...adminDraft,contentNote:e.target.value})}/></label><label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={adminDraft.contentReferences.join('\n')} onChange={e=>setAdminDraft({...adminDraft,contentReferences:e.target.value.split(/\r?\n/).filter(Boolean)})}/></label><label className={styles.wide}><span>Account Manager note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.accountNote} onChange={(event) => setAdminDraft({ ...adminDraft, accountNote: event.target.value })} /></label>
+          <label className={styles.wide}><span>Shoot resources note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.productionNote} onChange={(event) => setAdminDraft({ ...adminDraft, productionNote: event.target.value })} /></label>
           {adminDraft.operationNote && <p className={styles.cardNote}>Previous operations note: {adminDraft.operationNote}</p>}
         </div>
         <div className={styles.finalWarning}><Pencil size={18} /><span><strong>Authorized manager correction</strong><small>Saving updates the order without changing its approval stage.{adminEditing.draftInvoiceId ? " The linked Draft invoice updates automatically." : ""}</small></span></div>
