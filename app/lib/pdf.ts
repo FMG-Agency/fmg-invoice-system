@@ -300,7 +300,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   const mediaGuideDocument = category.name.trim().toLowerCase() === "media guide";
   const hasCatalogItems = mediaGuideDocument && draft.items.some((item) => item.kind === "package" || item.kind === "addon");
   const itemGroups = mediaGuideDocument
-    ? mediaBundleGroups(draft.items).map(group=>({label:'BUNDLE & ADD-ONS /',addon:false,items:[...group.items,{...group.bundle,id:group.id+'-total',description:'Bundle + add-ons total',kind:'custom' as const,inputs:[],outputs:[],includedServices:[],qty:1,unitPrice:group.total,formatting:{},fontSize:8,tableFormat:{bold:true}}]}))
+    ? mediaBundleGroups(draft.items).map(group=>({label:'BUNDLE & ADD-ONS /',addon:false,items:group.items}))
     : [{label:'SCOPE & PRICING /',addon:false,items:draft.items}];
 
   for (const group of itemGroups) {
@@ -321,7 +321,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
     y += widths.headerHeight;
     for (let index = 0; index < group.items.length; index += 1) {
       const item = group.items[index];
-      const layout = itemLayout(doc,draft,item,mediaGuideDocument&&index===group.items.length-1?-1:index,widths,mediaGuideDocument);
+      const layout = itemLayout(doc,draft,item,index,widths,mediaGuideDocument);
       let offset=0;
       while(offset<layout.lineCount) {
         const remainingHeight=5+(layout.lineCount-offset)*layout.lineHeight;
