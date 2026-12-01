@@ -96,12 +96,12 @@ function infoGrid(doc: jsPDF, rows: Array<[string, string, string, string]>, y: 
 function itemHeader(doc: jsPDF, draft: DocumentDraft, y: number, mediaGuideDocument: boolean, theme: PdfTheme, addonGroup = false) {
   const invoice = draft.type === "invoice";
   const widths = mediaGuideDocument
-    ? invoice ? [10, 44, 53, 47, 28] : [45, 57, 45, 35]
+    ? invoice ? [8, 35, 40, 39, 28, 32] : [39, 42, 41, 28, 32]
     : invoice ? [10, 106, 15, 25, 26] : [10, 76, 18, 22, 26, 30];
   const labels = mediaGuideDocument
     ? invoice
-      ? ["#", addonGroup ? "ADD-ON NAME" : "BUNDLE NAME", "INPUTS", "OUTPUTS", `PRICE · ${draft.currency}`]
-      : [addonGroup ? "ADD-ON NAME" : "BUNDLE NAME", "INPUTS", "OUTPUTS", `PRICE · ${draft.currency}`]
+      ? ["#", addonGroup ? "ADD-ON NAME" : "BUNDLE NAME", "INPUTS", "OUTPUTS", `PRICE · ${draft.currency}`, "TOTAL"]
+      : [addonGroup ? "ADD-ON NAME" : "BUNDLE NAME", "INPUTS", "OUTPUTS", `PRICE · ${draft.currency}`, "TOTAL"]
     : invoice
     ? ["#", "SERVICE / DELIVERABLE", "QTY", "PRICE", "TOTAL"]
     : ["#", "SERVICE / DELIVERABLE", "QTY", "UNIT", "PRICE", "TOTAL"];
@@ -176,10 +176,10 @@ function itemLayout(doc: jsPDF, draft: DocumentDraft, item: DocumentDraft["items
  const lineHeight=largest*0.352778*1.3;
  return {cells,fontSize,lineHeight,largest,lineCount:Math.max(...cells.map(c=>c.lines.length))};
 }
-function drawItemSegment(doc:jsPDF, layout:ReturnType<typeof itemLayout>, widths:number[], index:number, y:number, offset:number, count:number) {
+function drawItemSegment(doc:jsPDF, layout:ReturnType<typeof itemLayout>, widths:number[], index:number, y:number, offset:number, count:number, merged=false) {
  const height=Math.max(10,5+count*layout.lineHeight);let x=14;
  layout.cells.forEach((cell,c)=>{
-  doc.setFillColor(index%2===0?'#ffffff':'#fafafa');doc.setDrawColor('#d8d8d8');doc.rect(x,y,widths[c],height,'FD');doc.setTextColor(BLACK);
+  doc.setFillColor(merged?'#ffffff':index%2===0?'#ffffff':'#fafafa');doc.setDrawColor('#d8d8d8');doc.rect(x,y,widths[c],height,merged?'F':'FD');if(merged){doc.line(x,y,x,y+height);doc.line(x+widths[c],y,x+widths[c],y+height);}doc.setTextColor(BLACK);
   cell.runs.slice(offset,offset+count).forEach((runs,line)=>{
    const total=runs.reduce((sum,r)=>sum+r.width,0);
    const align=cell.lineAligns[offset+line] || cell.align;
@@ -319,6 +319,15 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
     }
     let widths = itemHeader(doc, draft, y, mediaGuideDocument, theme, group.addon);
     y += widths.headerHeight;
+    let groupTop=y;
+    const finishGroupPage=()=>{
+      if(!mediaGuideDocument || y<=groupTop)return;
+      const totalWidth=widths[widths.length-1],totalX=196-totalWidth;
+      doc.setDrawColor('#d8d8d8');doc.setFillColor('#ffffff');doc.rect(totalX,groupTop,totalWidth,y-groupTop,'FD');
+      doc.line(14,y,totalX,y);
+      const amount=group.items.reduce((sum,item)=>sum+item.qty*item.unitPrice,0).toLocaleString('en-US');
+      text(doc,amount,totalX+totalWidth/2,groupTop+(y-groupTop)/2+2,{fontSize:8,bold:true,align:'center',maxWidth:totalWidth-5});
+    };
     for (let index = 0; index < group.items.length; index += 1) {
       const item = group.items[index];
       const layout = itemLayout(doc,draft,item,index,widths,mediaGuideDocument);
@@ -326,17 +335,18 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
       while(offset<layout.lineCount) {
         const remainingHeight=5+(layout.lineCount-offset)*layout.lineHeight;
         if(y+10>225 || (offset===0 && remainingHeight<=160 && y+remainingHeight>225)) {
-          footer(doc,category,theme,digitalEmpire);doc.addPage();drawHeader(true);
+          finishGroupPage();footer(doc,category,theme,digitalEmpire);doc.addPage();drawHeader(true);
           if(group.addon) addonBand(doc,39,theme); else band(doc,group.label,39,theme);
           y=group.addon ? 52 : 49;
-          widths=itemHeader(doc,draft,y,mediaGuideDocument,theme,group.addon);y+=widths.headerHeight;
+          widths=itemHeader(doc,draft,y,mediaGuideDocument,theme,group.addon);y+=widths.headerHeight;groupTop=y;
         }
         const capacity=Math.floor((225-y-5)/layout.lineHeight);
         if(capacity<1){y=225;continue;}
         const count=Math.min(capacity,layout.lineCount-offset);
-        y+=drawItemSegment(doc,layout,widths,index,y,offset,count);offset+=count;
+        y+=drawItemSegment(doc,layout,widths,index,y,offset,count,mediaGuideDocument);offset+=count;
       }
     }
+    finishGroupPage();
   }
 
   y = totals(doc, draft, y + 3, theme) + 6;
