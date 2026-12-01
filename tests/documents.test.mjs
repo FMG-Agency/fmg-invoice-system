@@ -15,7 +15,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   await build({ stdin: { contents: `export { POST as directorySave, GET as directoryGet } from './app/api/production-directory/route'; export { database } from './app/lib/database'; export { POST as production } from './app/api/production/route'; export { GET as state, POST as save } from './app/api/state/route'; export { reserveWorkOrderNumber } from './app/lib/document-metadata'; export {POST as tasks, GET as taskState} from './app/api/tasks/route'; export {GET as pdf} from './app/api/pdf/[id]/route';`, resolveDir: process.cwd() }, outfile: fileURLToPath(bundle), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [{ name: 'isolated-auth-storage', setup(b) {
     b.onResolve({ filter: /auth-server$/ }, () => ({ path: 'auth', namespace: 'fixture' }));
     b.onResolve({ filter: /^@vercel\/blob$/ }, () => ({ path: 'blob', namespace: 'fixture' }));
-    b.onLoad({ filter: /.*/, namespace: 'fixture' }, ({path}) => ({ contents: path === 'auth' ? `export async function ensureAuthDatabase(){} export async function getSession(){return globalThis.documentTestSession;} export async function requireAuth(){return globalThis.documentTestSession ? null : Response.json({}, {status:401});} export async function requireAnyPermission(){return requireAuth();} export async function requirePermission(){return requireAuth();}` : `export async function get(){return null;} export async function put(){return {url:'mock-only'};} export async function del(){}` }));
+    b.onLoad({ filter: /.*/, namespace: 'fixture' }, ({path}) => ({ contents: path === 'auth' ? `export async function ensureAuthDatabase(){} export async function getSession(){return globalThis.documentTestSession;} export async function requireAuth(){return globalThis.documentTestSession ? null : Response.json({}, {status:401});} export async function requireAnyPermission(){return requireAuth();} export async function requirePermission(){return requireAuth();}` : `export async function get(){globalThis.documentBlobReads=(globalThis.documentBlobReads||0)+1;return null;} export async function put(){return {url:'mock-only'};} export async function del(){}` }));
   }}] });
   const app = await import(bundle.href);
   for (const f of (await readdir(new URL('../drizzle/', import.meta.url))).filter(f => f.endsWith('.sql')).sort()) {
@@ -185,6 +185,12 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal((await app.tasks(request({action:'delete',id:deleteId}))).status,404);
   // Missing PDFs render from saved data without requiring a save or changing status.
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:true,clientId:null};
+  // A stored Media Guide PDF must not keep the obsolete row separators.
+  await app.database.prepare("UPDATE documents SET pdf_key='fixture/' || generated_code || '.pdf' WHERE id=?").bind(linked.id).run();
+  globalThis.documentBlobReads=0;
+  const refreshed=await app.pdf(request({}),{params:Promise.resolve({id:String(linked.id)})});
+  assert.equal(refreshed.status,200);
+  assert.equal(globalThis.documentBlobReads,0,'Media Guide should render saved data, not fetch stale Blob');
   for (const docId of [linked.id,manual.id]) {
     const response=await app.pdf(request({}),{params:Promise.resolve({id:String(docId)})});
     assert.equal(response.status,200);

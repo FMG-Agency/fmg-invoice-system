@@ -17,8 +17,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const { id } = await context.params;
     const numericId = Number(id);
     if (!Number.isInteger(numericId) || numericId <= 0) return new Response("Invalid document", { status: 400 });
-    const row = await database.prepare("SELECT type,created_by_user_id AS createdByUserId, client_id AS clientId, generated_code AS generatedCode, pdf_key AS pdfKey FROM documents WHERE id = ?")
-      .bind(numericId).first<{ type: "invoice" | "quotation"; createdByUserId:number; clientId: number; generatedCode: string; pdfKey: string }>();
+    const row = await database.prepare("SELECT (SELECT name FROM categories WHERE id=documents.category_id) AS categoryName,type,created_by_user_id AS createdByUserId, client_id AS clientId, generated_code AS generatedCode, pdf_key AS pdfKey FROM documents WHERE id = ?")
+      .bind(numericId).first<{ categoryName:string; type: "invoice" | "quotation"; createdByUserId:number; clientId: number; generatedCode: string; pdfKey: string }>();
     if (!row) return new Response("Document not found", { status: 404 });
     if(hasOwnQuotationAccess(session) && (row.type!=="quotation" || Number(row.createdByUserId)!==session.userId)) return new Response("Access denied",{status:403});
     const documentPermission = row.type === "invoice" ? "invoices" : "quotations";
@@ -31,8 +31,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       return new Response("Access denied", { status: 403 });
     }
     let body: BodyInit;
-    // Work-order drafts and renumbered files are rendered from their saved data.
-    const currentFile = row.pdfKey && row.pdfKey.endsWith(`/${row.generatedCode}.pdf`);
+    // Media Guide PDFs use the current grouped-table renderer, including older saved files.
+    const mediaGuide = row.categoryName?.trim().toLowerCase() === "media guide";
+    const currentFile = !mediaGuide && row.pdfKey && row.pdfKey.endsWith(`/${row.generatedCode}.pdf`);
     let object = null;
     if (currentFile) {
       try { object = await get(row.pdfKey, { access: "private" }); } catch { /* Recover from saved document data. */ }
