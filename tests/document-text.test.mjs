@@ -36,9 +36,12 @@ test('Media bundle totals span all add-on rows in invoice and quotation previews
  const items=[base,{...base,id:'addon1',kind:'addon',qty:3,unitPrice:50},{...base,id:'addon2',kind:'addon',qty:1,unitPrice:25}];
  for(const type of ['invoice','quotation']){
   const html=renderToStaticMarkup(React.createElement(DocumentTablePreview,{items,type,media:true,currency:'EGP'}));
-  assert.equal((html.match(/rowSpan="3"/gi)||[]).length,1);
+  assert.equal((html.match(/rowSpan="3"/gi)||[]).length,type==='invoice'?2:1);
   assert.match(html,/merged-bundle-total[^]*375/);
   assert.equal((html.match(/<tr/g)||[]).length,4);
+  const later=renderToStaticMarkup(React.createElement(DocumentTablePreview,{items,type,media:true,currency:'EGP',groupNumber:2,showHeader:false}));
+  assert.doesNotMatch(later,/<thead/);
+  if(type==='invoice')assert.match(later,/merged-bundle-number[^]*?>2<\/span>/);
   const regular=renderToStaticMarkup(React.createElement(DocumentTablePreview,{items,type,media:false,currency:'EGP'}));
   assert.doesNotMatch(regular,/rowSpan=/i);
  }

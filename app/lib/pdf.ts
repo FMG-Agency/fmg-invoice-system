@@ -93,7 +93,7 @@ function infoGrid(doc: jsPDF, rows: Array<[string, string, string, string]>, y: 
   return rowY;
 }
 
-function itemHeader(doc: jsPDF, draft: DocumentDraft, y: number, mediaGuideDocument: boolean, theme: PdfTheme, addonGroup = false) {
+function itemHeader(doc: jsPDF, draft: DocumentDraft, y: number, mediaGuideDocument: boolean, theme: PdfTheme, addonGroup = false, showHeader = true) {
   const invoice = draft.type === "invoice";
   const widths = mediaGuideDocument
     ? invoice ? [8, 35, 40, 39, 28, 32] : [39, 42, 41, 28, 32]
@@ -105,6 +105,7 @@ function itemHeader(doc: jsPDF, draft: DocumentDraft, y: number, mediaGuideDocum
     : invoice
     ? ["#", "SERVICE / DELIVERABLE", "QTY", "PRICE", "TOTAL"]
     : ["#", "SERVICE / DELIVERABLE", "QTY", "UNIT", "PRICE", "TOTAL"];
+  if(!showHeader)return Object.assign(widths,{headerHeight:0});
   const format=draft.items[0]?.tableFormat;
   const fontSize=format?.fontSize || 6.5,bold=format?.bold ?? true,align=format?.align || "center";
   doc.setFont("FMGArial",bold?"bold":"normal");doc.setFontSize(fontSize);
@@ -303,7 +304,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
     ? mediaBundleGroups(draft.items).map(group=>({label:'BUNDLE & ADD-ONS /',addon:false,items:group.items}))
     : [{label:'SCOPE & PRICING /',addon:false,items:draft.items}];
 
-  for (const group of itemGroups) {
+  for (const [groupIndex,group] of itemGroups.entries()) {
     if (group.addon) y += 5;
     if (y > 214) {
       footer(doc, category, theme, digitalEmpire);
@@ -311,26 +312,32 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
       drawHeader(true);
       y = 39;
     }
-    if (group.addon) addonBand(doc, y, theme); else band(doc, group.label, y, theme);
-    y += group.addon ? 13 : 10;
-    if (hasCatalogItems && !group.addon) {
+    if (!mediaGuideDocument || groupIndex===0) {
+      if (group.addon) addonBand(doc, y, theme); else band(doc, group.label, y, theme);
+      y += group.addon ? 13 : 10;
+    } else y += 3;
+    if (hasCatalogItems && !group.addon && groupIndex===0) {
       text(doc, "Curated production packages for jewelry brands • All prices are in Egyptian pounds.", 14, y, { fontSize: 7, color: theme.mid, maxWidth: 182 });
       y += 6;
     }
-    let widths = itemHeader(doc, draft, y, mediaGuideDocument, theme, group.addon);
+    let widths = itemHeader(doc, draft, y, mediaGuideDocument, theme, group.addon, !mediaGuideDocument || groupIndex===0);
     y += widths.headerHeight;
     let groupTop=y;
     const finishGroupPage=()=>{
       if(!mediaGuideDocument || y<=groupTop)return;
       const totalWidth=widths[widths.length-1],totalX=196-totalWidth;
       doc.setDrawColor('#d8d8d8');doc.setFillColor('#ffffff');doc.rect(totalX,groupTop,totalWidth,y-groupTop,'FD');
-      doc.line(14,y,totalX,y);
+      doc.line(14,y,totalX,y);doc.line(14,groupTop,totalX,groupTop);
+      if(draft.type==='invoice'){
+        doc.rect(14,groupTop,widths[0],y-groupTop,'FD');
+        text(doc,String(groupIndex+1),14+widths[0]/2,groupTop+(y-groupTop)/2+2,{fontSize:7,align:'center',maxWidth:widths[0]-2});
+      }
       const amount=group.items.reduce((sum,item)=>sum+item.qty*item.unitPrice,0).toLocaleString('en-US');
       text(doc,amount,totalX+totalWidth/2,groupTop+(y-groupTop)/2+2,{fontSize:8,bold:true,align:'center',maxWidth:totalWidth-5});
     };
     for (let index = 0; index < group.items.length; index += 1) {
       const item = group.items[index];
-      const layout = itemLayout(doc,draft,item,index,widths,mediaGuideDocument);
+      const layout = itemLayout(doc,draft,item,mediaGuideDocument?-1:index,widths,mediaGuideDocument);
       let offset=0;
       while(offset<layout.lineCount) {
         const remainingHeight=5+(layout.lineCount-offset)*layout.lineHeight;
@@ -338,7 +345,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
           finishGroupPage();footer(doc,category,theme,digitalEmpire);doc.addPage();drawHeader(true);
           if(group.addon) addonBand(doc,39,theme); else band(doc,group.label,39,theme);
           y=group.addon ? 52 : 49;
-          widths=itemHeader(doc,draft,y,mediaGuideDocument,theme,group.addon);y+=widths.headerHeight;groupTop=y;
+          widths=itemHeader(doc,draft,y,mediaGuideDocument,theme,group.addon,!mediaGuideDocument);y+=widths.headerHeight;groupTop=y;
         }
         const capacity=Math.floor((225-y-5)/layout.lineHeight);
         if(capacity<1){y=225;continue;}

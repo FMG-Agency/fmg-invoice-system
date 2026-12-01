@@ -1461,3 +1461,6 @@ input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; -
 .paper-preview .merged-bundle-table tbody td{border-top:0;border-bottom:0;background:#fff;vertical-align:top}
 .paper-preview .merged-bundle-table tbody tr:last-child td{border-bottom:1px solid #ddd}
 .paper-preview .merged-bundle-table tbody td.merged-bundle-total{vertical-align:middle;border-bottom:1px solid #ddd;font-weight:700}
+
+.paper-preview .merged-bundle-table tbody td.merged-bundle-number{vertical-align:middle;border-bottom:1px solid #ddd}
+.paper-preview .merged-bundle-table{border-top:1px solid #ddd}
