@@ -18,6 +18,6 @@ test('eight deadline stages are Cairo-aware, deduplicated and scoped to undelive
  await db.prepare("UPDATE agency_tasks SET status='assigned',deadline_at='2026-12-03T20:00'").run();assert.equal((await app.runTaskReminders(epoch)).sent,0);
  assert.equal((await app.runTaskReminders(app.cairoLocalEpoch('2026-12-03T20:00'))).sent,1);
  await db.prepare("UPDATE agency_tasks SET revision_token='new-revision'").run();assert.equal((await app.runTaskReminders(app.cairoLocalEpoch('2026-12-03T20:00'))).sent,1);
- const prior=process.env.CRON_SECRET;delete process.env.CRON_SECRET;assert.equal((await app.GET(new Request('https://test/api/cron/task-reminders'))).status,401);process.env.CRON_SECRET='fixture-only';assert.equal((await app.GET(new Request('https://test/api/cron/task-reminders',{headers:{authorization:'Bearer wrong'}}))).status,401);if(prior)process.env.CRON_SECRET=prior;else delete process.env.CRON_SECRET;
+ const prior=process.env.TASK_REMINDER_SECRET;delete process.env.TASK_REMINDER_SECRET;assert.equal((await app.GET(new Request('https://test/api/cron/task-reminders'))).status,401);process.env.TASK_REMINDER_SECRET='fixture-only';assert.equal((await app.GET(new Request('https://test/api/cron/task-reminders',{headers:{authorization:'Bearer wrong'}}))).status,401);if(prior)process.env.TASK_REMINDER_SECRET=prior;else delete process.env.TASK_REMINDER_SECRET;
  await db.prepare('DELETE FROM agency_tasks').run();assert.equal((await app.runTaskReminders(epoch)).sent,0);
 });
