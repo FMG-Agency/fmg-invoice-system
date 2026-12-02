@@ -5,7 +5,11 @@ Vercel Hobby and uses the existing Turso database and VAPID subscriptions.
 TASK_REMINDER_SECRET is a dedicated Production secret, separate from CRON_SECRET.
 Do not reveal it or reuse it for any other endpoint.
 
-Scheduler configuration (pending account sign-in and creation):
+Scheduler configuration (enabled 2026-12-02):
+- Provider job ID: 8992139 (FMG task deadline reminders)
+- History: https://console.cron-job.org/jobs/8992139/history
+- First automatic run: 2026-12-02 13:21:13 Africa/Cairo, HTTP 200, duration 1.39s (13.85s scheduling jitter).
+- Provider test run: HTTP 200, 2.5 seconds, no reminders due at test time.
 - URL: https://fmg-invoice-system.vercel.app/api/cron/task-reminders
 - Method: GET; every minute; timezone Africa/Cairo
 - Authorization header: Bearer <TASK_REMINDER_SECRET>
