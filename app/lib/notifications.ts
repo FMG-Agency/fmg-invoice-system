@@ -179,3 +179,6 @@ export async function notifyUsers(userIds: number[], input: NotificationInput) {
     console.error("Notification delivery failed");
   }
 }
+
+// Send an already persisted notification without inserting a second inbox entry.
+export const sendNotificationPush = sendPush;
