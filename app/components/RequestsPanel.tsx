@@ -267,7 +267,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
 
   async function decide(decision: "approved" | "rejected") {
     if (!reviewing) return;
-    const saved = await mutate({ action: "decide", id: reviewing.id, decision, note: decisionNote, leavePaid: reviewLeavePaid }, decision === "approved" ? (reviewing.approvalSteps?.length ? "Approval recorded. Attendance updates after all required approvals." : "Request approved and attendance/payroll updated.") : "Request rejected and returned to the employee.");
+    const saved = await mutate({ action: "decide", id: reviewing.id, decision, note: decisionNote, leavePaid: reviewLeavePaid }, decision === "approved" ? (!state.isAdmin && reviewing.approvalSteps?.length ? "Approval recorded. Attendance updates after all required approvals." : "Request approved and attendance/payroll updated.") : "Request rejected and returned to the employee.");
     if (saved) { setReviewing(null); setDecisionNote(""); }
   }
 
@@ -328,7 +328,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
             <p className="request-details">{request.details}</p>
             {request.hasAttachment && <a className="request-attachment" href={`/api/requests/attachment/${request.id}`} target="_blank" rel="noreferrer"><Paperclip size={14} /> {request.attachmentName || "View attachment"}</a>}
             <div className="request-route"><Route size={15} /><span>Sent by <strong>{request.requesterName}</strong></span><ArrowRight size={14} /><span>{request.assignedReviewerName ? <>Forwarded to <strong>{request.assignedReviewerName}</strong></> : <strong>{request.approvalSteps?.length?"Administrator + required reviewers":"Administrator"}</strong>}</span></div>
-            {Boolean(request.approvalSteps?.length)&&(request.status==="pending"||request.approvalSteps!.some(step=>step.approvedAt))&&<div className="request-approval-steps">{request.approvalSteps!.map(step=><span key={step.key} className={step.approvedAt?'approved':''} title={step.note}>{step.approvedAt?'✓':'○'} {step.name}<small>{step.approvedAt?'Approved · '+step.approvedAt:request.status==='pending'?'Awaiting approval':request.status==='approved'?'Previously approved':'Not approved'}</small></span>)}</div>}
+            {Boolean(request.approvalSteps?.length)&&(request.status==="pending"||request.approvalSteps!.some(step=>step.approvedAt))&&<div className="request-approval-steps">{request.approvalSteps!.map(step=><span key={step.key} className={step.approvedAt?'approved':''} title={step.note}>{step.approvedAt?'✓':'○'} {step.name}<small>{step.approvedAt?'Approved · '+step.approvedAt:request.status==='pending'?'Awaiting approval':request.status==='approved'?'Not required — approved by administrator':'Not approved'}</small></span>)}</div>}
             {request.status !== "pending" && <div className={`request-decision-note ${request.status}`}><span>{request.status === "approved" ? <Check size={15} /> : <XCircle size={15} />}</span><p><strong>{request.status === "approved" ? "Approved" : request.status === "rejected" ? "Rejected" : "Cancelled"}{request.reviewedByName ? ` by ${request.reviewedByName}` : ""}</strong>{request.reviewerNote && <small>{request.reviewerNote}</small>}</p></div>}
           </div>
           <div className="request-card-actions">
@@ -374,7 +374,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
       {reviewing.hasAttachment && <a className="request-attachment review" href={`/api/requests/attachment/${reviewing.id}`} target="_blank" rel="noreferrer"><Paperclip size={15} /> Open {reviewing.attachmentName || "attachment"}</a>}
       {state.isAdmin && reviewing.type !== "friday_exchange" && <label className="field"><span>Payroll treatment <small>Chosen by the reviewer</small></span><select value={reviewLeavePaid ? "paid" : "unpaid"} onChange={(event) => setReviewLeavePaid(event.target.value === "paid")}><option value="paid">Paid / excused · include eligible pay</option><option value="unpaid">Unpaid · no additional pay / normal deduction</option></select></label>}
       <label className="field"><span>Decision note <small>Visible to the employee</small></span><textarea rows={4} value={decisionNote} onChange={(event) => setDecisionNote(event.target.value)} placeholder="Add the manager's approval note, or explain the rejection." /></label>
-      <div className="request-decision-actions"><button className="reject-button" disabled={saving} onClick={() => void decide("rejected")}><XCircle size={17} /> Reject</button><button className="approve-button" disabled={saving} onClick={() => void decide("approved")}><Check size={17} /> {reviewing.approvalSteps?.length?"Record my approval":reviewing.limitExceeded?"Approve exception & apply":"Approve & apply"}</button></div>
+      <div className="request-decision-actions"><button className="reject-button" disabled={saving} onClick={() => void decide("rejected")}><XCircle size={17} /> Reject</button><button className="approve-button" disabled={saving} onClick={() => void decide("approved")}><Check size={17} /> {!state.isAdmin&&reviewing.approvalSteps?.length?"Record my approval":reviewing.limitExceeded?"Approve exception & apply":"Approve & apply"}</button></div>
     </RequestModal>}
   </>;
 }

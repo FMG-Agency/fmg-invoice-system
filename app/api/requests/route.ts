@@ -363,7 +363,7 @@ export async function POST(request: Request) {
       if(String(row.updated_at)!==payload.version) return accessError(409,"Request changed. Reload before editing.");
 
       if(payload.data.bothOvertime) return accessError(400,"Edit each overtime request separately.");
-      const chained=(await reviewPolicy(Number(row.employee_id))).length>0;
+      const chained=row.status!=='approved'&&(await reviewPolicy(Number(row.employee_id))).length>0;
       const duration=durationForRequest(payload.data,await requestPolicy());
       const overlay=requestOverlay(payload.data,payload.leavePaid);
       await assertExchangeAvailable(Number(row.employee_id),overlay,payload.id);

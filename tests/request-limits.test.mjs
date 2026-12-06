@@ -108,7 +108,7 @@ test('Monthly per-employee request limits enforce blocking, warnings and atomic 
     await decide(hana.id,'rejected');assert.equal((await get(marina)).sharedUsage.find(r=>r.type==='early_leave'&&r.month==='2027-01').used,1);
     await limits({early_leave:{maxRequests:2,overflowMode:'warn'}},2);assert.equal((await get(employee)).requestLimits.find(r=>r.type==='early_leave').maxRequests,2);
   });
-  await t.test('Sameh requires administrator, Hana and Sandy; only final approval applies attendance',async()=>{
+  await t.test('Administrator finalizes immediately, and approved edits remain applied',async()=>{
     await db.prepare('DELETE FROM employee_requests').run();
     await db.prepare('INSERT INTO request_review_policy VALUES(8,2),(8,5)').run();
     const sameh={...employee,employeeId:8,userId:8},sandy={...employee,employeeId:5,userId:5},outsider={...employee,employeeId:2,userId:3};
@@ -121,16 +121,25 @@ test('Monthly per-employee request limits enforce blocking, warnings and atomic 
     assert.equal((await approve(outsider)).status,403);
     assert.equal((await approve(employee)).requests.find(v=>v.id===r.id).status,'pending');
     assert.equal((await approve(employee)).status,409);
-    assert.equal((await approve(admin,r.id,false)).requests.find(v=>v.id===r.id).status,'pending');
-    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE employee_id=8 AND work_date='2027-06-03'").first()).n,0);
-    const final=await approve(sandy,r.id,true);assert.equal(final.status,200,JSON.stringify(final));const approved=final.requests.find(v=>v.id===r.id);assert.equal(approved.status,'approved');assert.equal(approved.leavePaid,false);assert.equal(approved.approvalSteps.filter(s=>s.approvedAt).length,3);
+    const final=await approve(admin,r.id,false);assert.equal(final.status,200,JSON.stringify(final));const approved=final.requests.find(v=>v.id===r.id);assert.equal(approved.status,'approved');assert.equal(approved.leavePaid,false);assert.equal(approved.approvalSteps.filter(s=>s.approvedAt).length,2);
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE employee_id=8 AND work_date='2027-06-03'").first()).n,1);
-    const edit=await call({action:'edit',id:r.id,version:approved.updatedAt,data:draft({type:'early_leave',startTime:'16:00',dateFrom:r.dateFrom,dateTo:r.dateTo}),leavePaid:true});assert.equal(edit.status,200,JSON.stringify(edit));assert.equal(edit.requests.find(v=>v.id===r.id).status,'pending');assert.ok(edit.requests.find(v=>v.id===r.id).approvalSteps.every(s=>!s.approvedAt));
-    const rejected=await call({action:'decide',id:r.id,decision:'rejected',note:'Please change the timing'},sandy);assert.equal(rejected.status,200,JSON.stringify(rejected));assert.equal(rejected.requests.find(v=>v.id===r.id).status,'rejected');assert.equal((await approve(admin)).status,409);
+    const edit=await call({action:'edit',id:r.id,version:approved.updatedAt,data:draft({type:'early_leave',startTime:'16:00',dateFrom:r.dateFrom,dateTo:r.dateTo}),leavePaid:true});assert.equal(edit.status,200,JSON.stringify(edit));assert.equal(edit.requests.find(v=>v.id===r.id).status,'approved');assert.equal(edit.requests.find(v=>v.id===r.id).leavePaid,true);
+    const rejected=await call({action:'decide',id:r.id,decision:'rejected',note:'Please change the timing'},sandy);assert.equal(rejected.status,409,JSON.stringify(rejected));assert.equal((await approve(admin)).status,409);
     const concurrent=await createSameh('2027-06-04');globalThis.requestSession=admin;
     const results=await Promise.all([1,2].map(()=>app.POST(new Request('http://fixture/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'decide',id:concurrent.id,decision:'approved',leavePaid:true})}))));
     assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM request_review_votes WHERE request_id=?').bind(concurrent.id).first()).n,1);
+    assert.equal((await get(admin)).requests.find(r=>r.id===concurrent.id).status,'approved');
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE employee_id=8 AND work_date='2027-06-04'").first()).n,1);
+    const pending=await createSameh('2027-06-05');
+    const edited=await call({action:'edit',id:pending.id,version:pending.updatedAt,data:draft({type:'early_leave',startTime:'16:00',dateFrom:pending.dateFrom,dateTo:pending.dateTo}),leavePaid:false},admin);
+    assert.equal(edited.status,200,JSON.stringify(edited));
+    assert.equal((await approve(admin,pending.id,false)).requests.find(v=>v.id===pending.id).status,'approved');
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE employee_id=8 AND work_date='2027-06-05'").first()).n,1);
+    const legacy=await createSameh('2027-06-06');
+    await db.prepare("INSERT INTO request_review_votes(request_id,reviewer_key,user_id,approved_at,note,paid) VALUES(?,'admin',1,CURRENT_TIMESTAMP,'Old partial approval',1)").bind(legacy.id).run();
+    assert.equal((await get(admin)).requests.find(v=>v.id===legacy.id).canReview,true);
+    assert.equal((await approve(admin,legacy.id)).requests.find(v=>v.id===legacy.id).status,'approved');
   });
 
 });
