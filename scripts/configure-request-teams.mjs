@@ -16,7 +16,7 @@ if(new Set(users.map(u=>u.employee_id)).size!==7)throw Error('Expected seven dis
 const user=name=>users.find(u=>u.username===name);
 for(const name of ['hana','sandy'])if(!JSON.parse(user(name).permissions_json).includes('requests'))throw Error(name+' needs Employee Requests access.');
 const teams=[{id:'hana-team',name:'Hana · Marina · Rawan',members:['hana','marina','rawan']},{id:'sandy-team',name:'Sandy · Sara · Shady',members:['sandy','sara','shady']}];
-console.log(JSON.stringify({teams:teams.map(t=>({name:t.name,members:t.members,monthlyLimitPerType:1,limitedTypes:['leave','early_leave','late_arrival'],overflow:'warn'})),samehReviewers:['Administrator','hana','sandy'],apply:process.argv.includes('--apply')}));
+console.log(JSON.stringify({teams:teams.map(t=>({name:t.name,members:t.members,monthlyLimitPerType:1,limitedTypes:['leave','early_leave','late_arrival'],overflow:'warn'})),samehReviewers:['Administrator'],apply:process.argv.includes('--apply')}));
 if(process.argv.includes('--apply')){
  await ensureRequestLimits();
  const existing={};for(const table of ['employee_request_limits','request_teams','request_team_members','request_review_policy'])existing[table]=(await db.prepare('SELECT * FROM '+table).all()).results;
@@ -35,7 +35,6 @@ if(process.argv.includes('--apply')){
  statements.push(db.prepare('DELETE FROM request_team_members WHERE employee_id=?').bind(user('sameh').employee_id));
  statements.push(db.prepare("UPDATE employee_request_limits SET overflow_mode='warn',updated_by=? WHERE employee_id=?").bind(admin.id,user('sameh').employee_id));
  statements.push(db.prepare('DELETE FROM request_review_policy WHERE employee_id=?').bind(user('sameh').employee_id));
- for(const name of ['hana','sandy'])statements.push(db.prepare('INSERT INTO request_review_policy(employee_id,user_id) VALUES(?,?)').bind(user('sameh').employee_id,user(name).id));
  await db.batch(statements);
  const verified=(await db.prepare("SELECT team_name,COUNT(DISTINCT employee_id) AS members,COUNT(*) AS rules,MIN(max_requests) AS minLimit,MAX(max_requests) AS maxLimit,MIN(overflow_mode) AS mode FROM effective_request_limits WHERE team_name IS NOT NULL GROUP BY team_name").all()).results;
  if(verified.length!==2||verified.some(t=>t.members!==3||t.rules!==9||t.minLimit!==1||t.maxLimit!==1||t.mode!=='warn'))throw Error('Team configuration verification failed');
