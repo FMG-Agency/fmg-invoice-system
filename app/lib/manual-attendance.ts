@@ -88,7 +88,7 @@ export function manualAttendance(source: Source, requests: ManualRequest[], empl
     }
   }
   for (const r of requests) {
-    if (r.type === "overtime" && r.leavePaid !== false) mark(normal,timeMinutes(r.startTime),requestEndMinutes(r),2);
+    if (r.type === "overtime" && record.firstIn && arrival <= timeMinutes(policy.overtimeArrivalCutoff) && r.leavePaid !== false) mark(normal,timeMinutes(r.startTime),requestEndMinutes(r),2);
     if (r.type === "early_arrival" && r.leavePaid !== false) mark(early,timeMinutes(r.startTime),timeMinutes(r.endTime),2.5);
   }
   for(let m=0;m<1801;m++) if(weekend[m]) {normal[m]=0;early[m]=0;holiday[m]=0;}

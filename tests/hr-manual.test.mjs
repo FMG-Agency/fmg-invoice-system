@@ -42,6 +42,11 @@ test('Attendance boundaries and manual batches use isolated payroll data',async 
   await t.test('Extra and early intervals are paid once at their respective rates',()=>{
     const extra=entry({type:'overtime',startTime:'22:00',endTime:'23:00'});
     assert.equal(math(source,[extra,extra]).overtimePay,450);
+    assert.equal(math({...source,firstIn:'11:31'},[extra]).overtimePay,0,'Admin approval cannot override late-arrival cutoff');
+    assert.equal(math({...source,firstIn:'12:00',lateExcused:true},[extra]).overtimePay,0,'Late permission does not grant overtime eligibility');
+    assert.equal(math({...source,firstIn:''},[extra]).overtimePay,0,'Missing attendance cannot grant overtime');
+    const stricter={...policy,overtimeArrivalCutoff:'11:00'};
+    assert.equal(app.manualAttendance({...source,firstIn:'11:01'},[extra],employee,stricter,app.attendanceMath).overtimePay,0,'Configured policy wins over approval');
     const early=entry({type:'early_arrival',startTime:'09:00',endTime:'11:00'});
     assert.equal(math({...source,firstIn:'09:00',lastOut:'19:00'},[early]).overtimePay,300);
     assert.equal(math({...source,firstIn:'09:00',lastOut:'19:00'},[]).overtimePay,0);

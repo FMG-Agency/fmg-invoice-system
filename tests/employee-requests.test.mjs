@@ -96,7 +96,7 @@ test('Employee request reviews and Friday exchanges reach payroll safely',async 
     assert.equal((await app.getHrState('2027-06')).attendance.length,0);
     const early=pair.find(r=>r.type==='early_arrival');assert.equal(early.durationMinutes,60);
     await decide(early.id);let state=await app.getHrState('2027-06');assert.equal(state.attendance[0].earlyOvertimeMinutes,60);assert.equal(state.attendance[0].overtimePay,150);
-    await decide(pair.find(r=>r.type==='overtime').id);state=await app.getHrState('2027-06');assert.equal(state.attendance[0].overtimePay,270);
+    await decide(pair.find(r=>r.type==='overtime').id);state=await app.getHrState('2027-06');assert.equal(state.attendance[0].overtimePay,150,'Approved extra overtime still requires eligible attendance');
     assert.equal((await call({action:'create',data},employee)).status,409);
     assert.equal((await db.prepare("SELECT COUNT(*) n FROM employee_requests WHERE date_from='2027-06-07'").first()).n,2);
   });
