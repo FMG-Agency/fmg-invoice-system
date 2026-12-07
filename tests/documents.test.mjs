@@ -30,6 +30,8 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   const data={type:'quotation',companyKey:'fmg',clientId:client.id,categoryId:category.id,date:'2026-09-10',preparedBy:'Finance Department',currency:'EGP',status:'Draft',items:[{id:'item',description:'Fixture',qty:1,unitPrice:10,textAlign:'right',fontSize:12,formatting:{description:{align:'center',marks:[{start:0,end:3,bold:true,fontSize:18}]}},tableFormat:{fontSize:10}}],pdfBase64:Buffer.from('Isolated PDF placeholder').toString('base64')};
   state=await call(app.save,{action:'saveDocument',data});
   const legacy=state.documents[0];
+  assert.match(legacy.generatedCode,/-QMG0001$/);
+  assert.equal(state.categories.find(c=>c.id===category.id).counter,category.counter,'Quotation must not consume invoice/WO numbers');
   assert.equal(legacy.createdByName,'Original Author');
   assert.equal(legacy.createdByUserId,101);
   assert.equal(legacy.items[0].textAlign,'right');
@@ -240,4 +242,27 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   globalThis.documentTestSession=null;
   assert.equal((await app.save(request(partial))).status,401);
   assert.equal((await app.save(request({action:'saveDocument',data}))).status,401);
+
+  globalThis.documentTestSession=adminSession;
+  const beforeConversion=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
+  const quotationBefore=await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first();
+  const conversionStates=await Promise.all(Array.from({length:3},()=>call(app.save,{action:'convertQuotation',id:legacy.id})));
+  const converted=conversionStates.at(-1).documents.find(d=>d.sourceQuotationId===legacy.id);
+  assert.ok(converted);assert.equal(converted.type,'invoice');assert.equal(converted.status,'Draft');assert.match(converted.generatedCode,/-MG\d{4}$/);
+  assert.equal(converted.total,legacy.total);assert.deepEqual(converted.items,legacy.items);
+  assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM documents WHERE source_quotation_id=?').bind(legacy.id).first()).n,1);
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeConversion+1);
+  assert.deepEqual(await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first(),quotationBefore);
+  assert.equal(conversionStates.at(-1).documents.find(d=>d.id===legacy.id).convertedInvoiceId,converted.id);
+  assert.equal((await app.save(request({action:'convertQuotation',id:converted.id}))).status,404);
+  const pdfConverted=await app.pdf(request({}),{params:Promise.resolve({id:String(converted.id)})});assert.equal(pdfConverted.status,200);
+  globalThis.documentTestSession={...adminSession,isAdmin:false,permissions:['quotations']};
+  assert.equal((await app.save(request({action:'convertQuotation',id:legacy.id}))).status,403);
+  globalThis.documentTestSession=adminSession;
+  const af=state.categories.find(c=>c.name==='Agency Fees');
+  const afState=await call(app.save,{action:'saveDocument',data:{...data,categoryId:af.id}});
+  const afQuote=afState.documents.find(d=>d.type==='quotation'&&d.categoryId===af.id);assert.match(afQuote.generatedCode,/-QAF0001$/);
+  await call(app.save,{action:'deleteDocument',id:afQuote.id});
+  const reuseQuote=await call(app.save,{action:'saveDocument',data:{...data,categoryId:af.id}});
+  assert.ok(reuseQuote.documents.some(d=>d.generatedCode===afQuote.generatedCode&&d.id!==afQuote.id));
 });

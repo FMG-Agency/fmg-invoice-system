@@ -1,10 +1,11 @@
+import { convertQuotationToInvoice } from "../../lib/quotation-conversion";
 import { hasOwnQuotationAccess } from "../../lib/permissions";
 import { archiveStatement, trashDelete } from '../../lib/trash';
 import type { DocumentRecord } from "../../types";
 import { invoicePaymentSummary, setPartialInvoicePayment } from "../../lib/invoice-payments";
 import { put } from "@vercel/blob";
 import { z } from "zod";
-import { ensureDocumentMetadata, reserveDocumentNumber, releaseDocumentSerial } from "../../lib/document-metadata";
+import { ensureDocumentMetadata, reserveDocumentNumber, releaseDocumentSerial, releaseQuotationSerial } from "../../lib/document-metadata";
 import { database } from "../../lib/database";
 import { ensureClientFinanceDatabase, importClientWorkbookData } from "../../lib/client-finance";
 import { getSession, requireAuth, type AuthSession } from "../../lib/auth-server";
@@ -125,6 +126,7 @@ const actionPayload = z.discriminatedUnion("action", [
   z.object({ action: z.literal("createCategory"), data: categoryPayload }),
   z.object({ action: z.literal("updateCategory"), id: z.number().int().positive(), data: categoryPayload }),
   z.object({ action: z.literal("deleteCategory"), id: z.number().int().positive() }),
+  z.object({ action: z.literal("convertQuotation"), id: z.number().int().positive() }),
   z.object({ action: z.literal("saveDocument"), data: documentPayload }),
   z.object({ action: z.literal("setDocumentStatus"), id: z.number().int().positive(), status: z.string().trim().min(1).max(40), paidAmount: z.number().finite().positive().optional() }),
   z.object({ action: z.literal("deleteDocument"), id: z.number().int().positive() }),
@@ -311,7 +313,7 @@ async function getState() {
       payment_schedule AS paymentSchedule, monthly_fee AS monthlyFee, contract_status AS contractStatus,
       relationship_stage AS relationshipStage, created_at AS createdAt, updated_at AS updatedAt
       FROM clients ORDER BY company_name COLLATE NOCASE, name COLLATE NOCASE`).all(),
-    database.prepare("SELECT id, name, prefix, footer_text_1 AS footerText1, footer_text_2 AS footerText2, counter, created_at AS createdAt, updated_at AS updatedAt FROM categories ORDER BY id").all(),
+    database.prepare("SELECT id, name, prefix, footer_text_1 AS footerText1, footer_text_2 AS footerText2, counter, COALESCE((SELECT counter FROM quotation_counters WHERE category_id=categories.id),0) AS quotationCounter, created_at AS createdAt, updated_at AS updatedAt FROM categories ORDER BY id").all(),
     database.prepare(`SELECT d.id, d.type, d.company_key AS companyKey, d.generated_code AS generatedCode, d.client_id AS clientId,
       d.category_id AS categoryId, d.date, d.valid_until AS validUntil, d.prepared_by AS preparedBy,
       d.currency, d.project, d.status, d.items_json AS itemsJson, d.subtotal, d.discount, d.tax,
@@ -319,6 +321,7 @@ async function getState() {
       (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='credit') AS credited,
       (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='refund') AS refunded,
       d.total, d.payment_terms AS paymentTerms, d.notes_exclusions AS notesExclusions,
+      d.source_quotation_id AS sourceQuotationId, (SELECT id FROM documents i WHERE i.source_quotation_id=d.id) AS convertedInvoiceId,
       d.pdf_key AS pdfKey, d.production_work_order_id AS productionWorkOrderId,
       d.created_at AS createdAt, d.updated_at AS updatedAt,
       d.created_by_user_id AS createdByUserId, d.created_by_name AS createdByName,
@@ -468,6 +471,7 @@ export async function POST(request: Request) {
         ? "categories"
         : payload.action === "createQuotationCatalogItem" || payload.action === "updateQuotationCatalogItem"
           ? "quotations"
+        : payload.action === "convertQuotation" ? "invoices"
         : payload.action === "saveDocument"
           ? payload.data.type === "invoice" ? "invoices" : "quotations"
           : payload.action === "setDocumentStatus" || payload.action === "deleteDocument"
@@ -491,6 +495,14 @@ export async function POST(request: Request) {
       const operationManagerInvoiceAccess = requiredPermission === "invoices" && isOperationManager(session.roleLabel) && allowed("invoices");
       if (!allowed("all_data") && !operationManagerInvoiceAccess) return accessDenied();
     } else if (!allowed(requiredPermission)) return accessDenied();
+
+    if (payload.action === "convertQuotation") {
+      if (!allowed("quotations") && !allowed("all_data")) return accessDenied();
+      const source = await database.prepare("SELECT type,created_by_user_id AS author FROM documents WHERE id=?").bind(payload.id).first();
+      if (!source || source.type !== "quotation") return Response.json({error:"Quotation not found."},{status:404});
+      if(hasOwnQuotationAccess(session) && Number(source.author)!==session.userId) return accessDenied();
+      await convertQuotationToInvoice(payload.id,session.userId,session.displayName || session.username);
+    }
 
     if (payload.action === "createClient" || payload.action === "updateClient") {
       const values = payload.data;
@@ -573,7 +585,7 @@ export async function POST(request: Request) {
         generatedCode = existing.generatedCode;
         pdfKey = existing.pdfKey || `documents/${data.type}/${crypto.randomUUID()}/${generatedCode}.pdf`;
       } else {
-        const category = await reserveDocumentNumber(data.categoryId);
+        const category = await reserveDocumentNumber(data.categoryId, data.type);
         const client = await database.prepare("SELECT name, company_name AS companyName FROM clients WHERE id = ?").bind(data.clientId).first<{ name: string; companyName: string }>();
         if (!category || !client) throw new Error("Choose a valid client and category.");
         const clientPart = (client.companyName || client.name).trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, "-").replace(/^-|-$/g, "") || "CLIENT";
@@ -614,7 +626,8 @@ export async function POST(request: Request) {
         database.prepare("INSERT INTO deleted_document_history (id, generated_code, snapshot_json) VALUES (?, ?, ?)").bind(payload.id, `${(snapshot as Record<string, unknown>).generatedCode}#deleted-${payload.id}`, JSON.stringify(snapshot)),
         database.prepare("UPDATE production_work_orders SET draft_invoice_id = NULL WHERE draft_invoice_id = ?").bind(payload.id),
         database.prepare("DELETE FROM documents WHERE id = ?").bind(payload.id),
-        releaseDocumentSerial(Number((snapshot as Record<string, unknown>).categoryId), Number(String((snapshot as Record<string, unknown>).generatedCode).match(/(\d+)$/)?.[1] || 0)),
+        ...(String((snapshot as Record<string,unknown>).generatedCode).replace(/\d+$/, "").endsWith(`-Q${(snapshot as Record<string,unknown>).categoryPrefix}`) && (snapshot as Record<string,unknown>).type === "quotation" ? [releaseQuotationSerial(Number((snapshot as Record<string,unknown>).categoryId),Number(String((snapshot as Record<string,unknown>).generatedCode).match(/(\d+)$/)?.[1] || 0))] : []),
+        ...((snapshot as Record<string, unknown>).type === "invoice" ? [releaseDocumentSerial(Number((snapshot as Record<string, unknown>).categoryId), Number(String((snapshot as Record<string, unknown>).generatedCode).match(/(\d+)$/)?.[1] || 0))] : []),
       ]);
     }
 

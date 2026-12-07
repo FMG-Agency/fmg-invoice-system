@@ -78,7 +78,7 @@ export async function restoreTrash(id:number){
       if(stamp!==undefined && (await columns('production_work_orders')).includes('created_at')) statements.push(database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM production_work_orders WHERE id=? AND created_at<>?) THEN 0 ELSE 1 END").bind(orderId,stamp));
     }
     const code=String(snapshot.row.generated_code),serial=Number(code.match(/(\d+)$/)?.[1]||0);
-    statements.push(database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents WHERE category_id=? AND CAST(substr(generated_code,length(rtrim(generated_code,'0123456789'))+1) AS INTEGER)=?) THEN 0 ELSE 1 END").bind(snapshot.row.category_id,serial));
+    statements.push(database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents WHERE category_id=? AND type=? AND CAST(substr(generated_code,length(rtrim(generated_code,'0123456789'))+1) AS INTEGER)=?) THEN 0 ELSE 1 END").bind(snapshot.row.category_id,snapshot.row.type,serial));
   }
   if(table==='production_work_orders' && await exists('documents')){
     const linked=[Number(snapshot.row.draft_invoice_id)||0,...snapshot.links.filter(l=>l.table==='documents').flatMap(l=>l.ids)];
@@ -108,7 +108,8 @@ export async function restoreTrash(id:number){
   if(table==='documents'){
     if(await exists('deleted_document_history')) statements.push(database.prepare('DELETE FROM deleted_document_history WHERE id=?').bind(item.source_id));
     const serial=Number(String(snapshot.row.generated_code).match(/(\d+)$/)?.[1]||0);
-    if(await exists('reusable_document_serials')) statements.push(database.prepare('DELETE FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(snapshot.row.category_id,serial));
+    if(snapshot.row.type==='quotation' && await exists('reusable_quotation_serials')) statements.push(database.prepare('DELETE FROM reusable_quotation_serials WHERE category_id=? AND serial=?').bind(snapshot.row.category_id,serial));
+    if(snapshot.row.type==='invoice' && await exists('reusable_document_serials')) statements.push(database.prepare('DELETE FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(snapshot.row.category_id,serial));
   }
   if(table==='production_work_orders' && await exists('reusable_document_serials')) statements.push(database.prepare("DELETE FROM reusable_document_serials WHERE serial=? AND category_id IN (SELECT id FROM categories WHERE lower(trim(name))='media guide')").bind(item.source_id));
   statements.push(database.prepare("DELETE FROM trash_items WHERE id=? AND expires_at>datetime('now')").bind(id));

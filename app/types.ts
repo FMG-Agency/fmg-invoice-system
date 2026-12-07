@@ -32,6 +32,7 @@ export type Category = {
   footerText1: string;
   footerText2: string;
   counter: number;
+  quotationCounter?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -112,6 +113,8 @@ export type DocumentRecord = {
   pdfKey: string;
   createdAt: string;
   updatedAt: string;
+  sourceQuotationId?: number | null;
+  convertedInvoiceId?: number | null;
   productionWorkOrderId?: number | null;
   createdByUserId?: number | null;
   createdByName?: string;
