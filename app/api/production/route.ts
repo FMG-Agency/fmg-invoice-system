@@ -14,7 +14,7 @@ const dateValue = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid produc
 const timeValue = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Choose a valid call time.");
 const noteValue = z.string().trim().max(5000).default("");
 const webLink = z.string().trim().max(2000).refine((value) => !value || /^https?:\/\//i.test(value), "Use a full link starting with http:// or https://.");
-const optionTypes = ["photographer", "videographer", "model", "blogger", "location", "studio", "hair_stylist", "makeup_stylist", "stylist"] as const;
+const optionTypes = ["photographer", "videographer", "model", "blogger", "location", "studio", "hair_stylist", "makeup_stylist", "stylist", "art_director", "custom"] as const;
 const crewCategories = ["model", "photographer", "videographer"] as const;
 const optionalRate = z.number().finite().min(0, "Rates cannot be negative.").nullable();
 const crewDataSchema = z.object({
@@ -472,6 +472,8 @@ const productionOptionLabels: Record<ProductionCostOption["type"], string> = {
   hair_stylist: "Hair Stylist",
   makeup_stylist: "Makeup Stylist",
   stylist: "Stylist",
+  art_director: "Art Director",
+  custom: "Custom",
 };
 
 type DraftInvoiceInput = {

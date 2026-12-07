@@ -620,7 +620,7 @@ export type ProductionCatalogOption = {
   bundleTotal: number | null;
 };
 
-export type ProductionOptionType = "photographer" | "videographer" | "model" | "blogger" | "location" | "studio" | "hair_stylist" | "makeup_stylist" | "stylist";
+export type ProductionOptionType = "photographer" | "videographer" | "model" | "blogger" | "location" | "studio" | "hair_stylist" | "makeup_stylist" | "stylist" | "art_director" | "custom";
 
 export type ProductionCrewCategory = "model" | "photographer" | "videographer";
 
