@@ -158,7 +158,7 @@ test("ships the complete product, protected access, HR payroll, and Vercel stora
   assert.match(api, /isOperationManager\(session\.roleLabel\)/);
   assert.match(api, /operationManagerInvoiceAccess/);
   assert.match(api, /@vercel\/blob/);
-  assert.match(pdfApi, /get\(row\.pdfKey, \{ access: "private" \}\)/);
+  assert.match(pdfApi, /const body = await renderSavedDocumentPdf\(numericId\)/);
   assert.match(database, /TURSO_DATABASE_URL/);
   assert.match(database, /@libsql\/client/);
   assert.match(vercel, /"framework": "nextjs"/);
@@ -264,8 +264,8 @@ test("ships the complete product, protected access, HR payroll, and Vercel stora
   assert.match(api, /const total = data\.type === "invoice" \? rawTotal : Math\.max\(0, rawTotal\)/);
   assert.doesNotMatch(pdf, /FOR \$\{theme\.brandName\}/);
   assert.doesNotMatch(pdf, /CLIENT APPROVAL/);
-  assert.match(pdf, /draft\.type !== "quotation"/);
-  assert.match(pdf, /opacity: 0\.025/);
+  assert.match(pdf, /doc\.setPage\(page\);\s+drawWatermark\(\)/);
+  assert.match(pdf, /opacity: 0\.12/);
   assert.match(pdf, /fmg-logo-pdf\.png/);
   assert.match(api, /createQuotationCatalogItem/);
   assert.match(api, /updateQuotationCatalogItem/);

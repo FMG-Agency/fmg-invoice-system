@@ -254,8 +254,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   doc.setFont("FMGArial", "normal");
 
   const drawWatermark = () => {
-    if (draft.type !== "quotation") return;
-    doc.setGState(doc.GState({ opacity: 0.025 }));
+    doc.setGState(doc.GState({ opacity: 0.12 }));
     if (digitalEmpire) {
       doc.addImage(logo, "PNG", 22, 138, 166, 14.2, undefined, "FAST");
     } else {
@@ -265,7 +264,6 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   };
 
   const drawHeader = (continuation = false) => {
-    drawWatermark();
     if (digitalEmpire) {
       doc.setFillColor(theme.primary);
       doc.rect(0, 0, 210, 4, "F");
@@ -413,6 +411,7 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page += 1) {
     doc.setPage(page);
+    drawWatermark();
     footer(doc, category, theme, digitalEmpire);
   }
   return doc;

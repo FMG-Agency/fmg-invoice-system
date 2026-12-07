@@ -1,6 +1,5 @@
 import {clientAccess} from '../../../lib/client-access';
 import { renderSavedDocumentPdf } from "../../../lib/server-document-pdf";
-import { get } from "@vercel/blob";
 import { database } from "../../../lib/database";
 import { getSession, requireAnyPermission } from "../../../lib/auth-server";
 import { canAccess, hasOwnQuotationAccess } from "../../../lib/permissions";
@@ -30,17 +29,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       && !canAccess(session.permissions, documentPermission, session.isAdmin)) {
       return new Response("Access denied", { status: 403 });
     }
-    let body: BodyInit;
-    // Media Guide PDFs use the current grouped-table renderer, including older saved files.
-    const category = await database.prepare("SELECT c.name FROM categories c JOIN documents d ON d.category_id=c.id WHERE d.id=?").bind(numericId).first<{name:string}>();
-    const mediaGuide = category?.name.trim().toLowerCase() === "media guide";
-    const currentFile = !mediaGuide && row.pdfKey && row.pdfKey.endsWith(`/${row.generatedCode}.pdf`);
-    let object = null;
-    if (currentFile) {
-      try { object = await get(row.pdfKey, { access: "private" }); } catch { /* Recover from saved document data. */ }
-    }
-    if (object && object.statusCode === 200) body = object.stream;
-    else body = await renderSavedDocumentPdf(numericId);
+    // Render saved data with the current document layout and watermark for every category.
+    const body = await renderSavedDocumentPdf(numericId);
     const download = new URL(request.url).searchParams.get("download") === "1";
     const headers = new Headers();
     headers.set("content-type", "application/pdf");
