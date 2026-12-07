@@ -36,11 +36,13 @@ const crewDataSchema = z.object({
 const productionOptionSchema = z.object({
   id: z.string().trim().min(1).max(100),
   type: z.enum(optionTypes),
+  customLabel: z.string().trim().max(300).default(""),
   crewMemberId: z.number().int().positive().nullable().optional().default(null),
   name: z.string().trim().min(1, "Enter a name or detail for every production option.").max(300),
   price: z.number().finite().min(0, "Production option prices cannot be negative."),
   billingMode: z.enum(["included", "extra"]).default("included"),
 });
+const productionOptionInputSchema = productionOptionSchema.refine(option => option.type !== "custom" || Boolean(option.customLabel), { message: "Enter the custom resource or service type.", path: ["customLabel"] });
 const scopeDetail = z.string().trim().min(1).max(300);
 const bundleSelectionSchema = z.object({
   id: z.string().trim().min(1).max(100),
@@ -92,7 +94,7 @@ const payloadSchema = z.discriminatedUnion("action", [
     id: z.number().int().positive(),
     data: z.object({
       callTime: timeValue,
-      options: z.array(productionOptionSchema).min(1, "Add at least one production option.").max(30),
+      options: z.array(productionOptionInputSchema).min(1, "Add at least one production option.").max(30),
       productionNote: noteValue,
     }),
   }),
@@ -105,7 +107,7 @@ const payloadSchema = z.discriminatedUnion("action", [
       addons: z.array(addonSelectionSchema).max(20, "Choose no more than 20 add-ons."),
       workDate: dateValue,
       callTime: timeValue,
-      options: z.array(productionOptionSchema).min(1, "Add at least one production option.").max(30),
+      options: z.array(productionOptionInputSchema).min(1, "Add at least one production option.").max(30),
       accountNote: noteValue,
       productionNote: noteValue,
       operationNote: noteValue,
@@ -120,7 +122,7 @@ const payloadSchema = z.discriminatedUnion("action", [
       addons: z.array(addonSelectionSchema).max(20, "Choose no more than 20 add-ons."),
       workDate: dateValue,
       callTime: z.union([timeValue, z.literal("")]),
-      options: z.array(productionOptionSchema).max(30),
+      options: z.array(productionOptionInputSchema).max(30),
       contentNote:noteValue.optional(),
       contentReferences:z.array(z.string().trim().url().max(2000).refine(v=>/^https?:\/\//i.test(v))).max(20).optional(),
       accountNote: noteValue,
@@ -501,7 +503,7 @@ function draftInvoiceContent(input: DraftInvoiceInput) {
     ...input.scope.addons.map((addon, index) => lineItem(`wo-${input.workOrderId}-addon-${index + 1}`, addon.name, addon.price,
       addon.catalogId ? "addon" : "custom", addon.catalogId, addon.inputs, addon.outputs, addon.appliesTo, addon.bundleTotal)),
     ...input.options.filter((option) => option.billingMode === "extra").map((option, index) => lineItem(`wo-${input.workOrderId}-option-${index + 1}`,
-      `${productionOptionLabels[option.type]} · ${option.name}`, option.price, "custom", null, [option.name], [])),
+      `${option.type === "custom" && option.customLabel ? option.customLabel : productionOptionLabels[option.type]} · ${option.name}`, option.price, "custom", null, [option.name], [])),
   ];
   const subtotal = items.reduce((total, item) => total + item.unitPrice, 0);
   const notes = [

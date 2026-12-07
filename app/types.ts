@@ -644,6 +644,7 @@ export type ProductionCrewMember = {
 export type ProductionCostOption = {
   id: string;
   type: ProductionOptionType;
+  customLabel?: string;
   crewMemberId?: number | null;
   name: string;
   price: number;
