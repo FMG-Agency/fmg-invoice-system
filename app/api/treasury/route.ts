@@ -1,0 +1,52 @@
+import { z } from 'zod';
+import { getSession,requirePermission } from '../../lib/auth-server';
+import { database } from '../../lib/database';
+import { ensureTreasury,treasuryState } from '../../lib/treasury';
+export const dynamic='force-dynamic';
+export const runtime='nodejs';
+const monthSchema=z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
+const dateSchema=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T12:00:00Z');return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===v;},'اختر تاريخًا صحيحًا.');
+const cents=z.number().int().min(-100_000_000_000).max(100_000_000_000);
+const base={month:monthSchema,version:z.number().int().nonnegative()};
+const schema=z.discriminatedUnion('action',[
+ z.object({action:z.literal('opening'),...base,amountCents:cents}),
+ z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable()}),
+ z.object({action:z.literal('delete'),...base,id:z.string().uuid()}),
+ z.object({action:z.literal('category'),month:monthSchema,kind:z.enum(['income','expense']),name:z.string().trim().min(1).max(80)}),
+ z.object({action:z.literal('method'),month:monthSchema,name:z.string().trim().min(1).max(80)}),
+]);
+function errorResponse(e:unknown) {if(e instanceof z.ZodError)return Response.json({error:e.issues[0].message},{status:400});if(String(e).includes('treasury_changed'))return Response.json({error:'الحركات اتغيرت أثناء التعديل. تم تحديث البيانات؛ راجعها وحاول مرة أخرى.'},{status:409});console.error('Treasury request failed',e);return Response.json({error:'تعذر حفظ حركة الخزنة. حاول مرة أخرى.'},{status:500});}
+async function access(request:Request) {const denied=await requirePermission(request,'finance');if(denied)return denied;const s=await getSession(request);if(!s||s.clientId!==null)return Response.json({error:'Access denied'},{status:403});return null;}
+export async function GET(request:Request) {const denied=await access(request);if(denied)return denied;try{return Response.json(await treasuryState(monthSchema.parse(new URL(request.url).searchParams.get('month'))));}catch(e){return errorResponse(e);}}
+export async function POST(request:Request) {
+ const denied=await access(request);if(denied)return denied;
+ const session=(await getSession(request))!;
+ if(session.preview)return Response.json({error:'Account view is read-only.'},{status:403});
+ try {
+  const p=schema.parse(await request.json());await ensureTreasury();
+  if(p.action==='category')await database.prepare('INSERT OR IGNORE INTO treasury_categories(kind,name) VALUES (?,?)').bind(p.kind,p.name).run();
+  else if(p.action==='method')await database.prepare('INSERT OR IGNORE INTO treasury_methods(name) VALUES (?)').bind(p.name).run();
+  else {
+   if(p.action==='save') {
+    if(!p.date.startsWith(p.month+'-'))return Response.json({error:'تاريخ الحركة لازم يكون داخل الشهر المختار.'},{status:400});
+    if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first()||!await database.prepare('SELECT id FROM treasury_methods WHERE id=?').bind(p.methodId).first())return Response.json({error:'اختر تصنيفًا وطريقة دفع صحيحين.'},{status:400});
+    if(p.clientId&&!await database.prepare('SELECT id FROM clients WHERE id=?').bind(p.clientId).first())return Response.json({error:'العميل غير موجود.'},{status:400});
+    if(p.workOrderId&&!await database.prepare('SELECT id FROM production_work_orders WHERE id=? AND client_id=?').bind(p.workOrderId,p.clientId).first())return Response.json({error:'أمر الشغل لازم يكون تابعًا للعميل المختار.'},{status:400});
+   }
+   const statements=[database.prepare('INSERT OR IGNORE INTO treasury_months(month) VALUES (?)').bind(p.month),database.prepare(`INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_months WHERE month=? AND version=? ${p.action==='opening'?'':'AND opening_set=1'}) THEN 1 ELSE 0 END`).bind(p.month,p.version)];
+   if(p.action==='opening')statements.push(database.prepare('UPDATE treasury_months SET opening_cents=?,opening_set=1 WHERE month=?').bind(p.amountCents,p.month));
+   else if(p.action==='delete'){
+    statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND month=?) THEN 1 ELSE 0 END').bind(p.id,p.month));
+    statements.push(database.prepare('DELETE FROM treasury_entries WHERE id=? AND month=?').bind(p.id,p.month));
+   } else {
+    if(p.editing) {
+     statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND month=?) THEN 1 ELSE 0 END').bind(p.id,p.month));
+     statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,method_id=?,amount_cents=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
+    } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,method_id,amount_cents,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
+   }
+   statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(p.month),database.prepare('DELETE FROM treasury_guard'));
+   await database.batch(statements);
+  }
+  return Response.json(await treasuryState(p.month));
+ }catch(e){return errorResponse(e);}
+}

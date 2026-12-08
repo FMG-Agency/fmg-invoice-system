@@ -3,7 +3,7 @@ import type { AuthSession } from "./auth-server";
 import seedData from "../data/fmg-clients-2026.json";
 import type { Client, ClientFinanceState, ClientMonthlyRetainerStatus, CompanyKey } from "../types";
 import { ensureClientAccountsDatabase } from "./client-accounts";
-import { database, type DatabaseStatement } from "./database";
+import { database } from "./database";
 
 const clientColumnMigrations = [
   ["agency_key", "ALTER TABLE clients ADD COLUMN agency_key TEXT NOT NULL DEFAULT 'fmg'"],
@@ -43,16 +43,6 @@ function numeric(value: unknown) {
   return Number(value ?? 0);
 }
 
-function normalizedName(value: string) {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, " ").trim();
-}
-
-async function runInChunks(statements: DatabaseStatement[], size = 70) {
-  for (let index = 0; index < statements.length; index += size) {
-    await database.batch(statements.slice(index, index + size));
-  }
-}
-
 export async function ensureClientFinanceDatabase() {
   const columns = await database.prepare("PRAGMA table_info(clients)").all<Record<string, unknown>>();
   const names = new Set(columns.results.map((column) => String(column.name)));
@@ -68,71 +58,9 @@ export async function ensureClientFinanceDatabase() {
   await ensureClientAccountsDatabase();
 }
 
+// The legacy workbook import is retired. Never restore deleted financial data.
 export async function importClientWorkbookData() {
   await ensureClientFinanceDatabase();
-  const completed = await database.prepare("SELECT import_key AS importKey FROM workspace_data_imports WHERE import_key = ?")
-    .bind(seedData.importKey).first<{ importKey: string }>();
-  if (completed) return true;
-
-  const existingResult = await database.prepare("SELECT id, name, company_name AS companyName FROM clients").all<{ id: number; name: string; companyName: string }>();
-  const clientIds = new Map<string, number>();
-  for (const client of existingResult.results) {
-    clientIds.set(normalizedName(client.companyName || client.name), numeric(client.id));
-    clientIds.set(normalizedName(client.name), numeric(client.id));
-  }
-
-  const idByCanonicalName = new Map<string, number>();
-  for (const profile of seedData.profiles) {
-    const candidates = [profile.name, ...profile.aliases].map(normalizedName);
-    let clientId = candidates.map((candidate) => clientIds.get(candidate)).find(Boolean) ?? 0;
-    if (!clientId) {
-      const created = await database.prepare(`INSERT INTO clients
-        (name, company_name, owner_name, phone, email, address, notes, agency_key, lifecycle_status, activity,
-         start_date, payment_schedule, monthly_fee, contract_status, relationship_stage)
-        VALUES (?, ?, '', '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(profile.name, profile.name, `Imported from ${seedData.sourceFile}.`, profile.agency, profile.lifecycleStatus,
-          profile.activity, profile.startDate, profile.paymentSchedule, profile.monthlyFee, profile.contractStatus, profile.relationshipStage).run();
-      clientId = numeric(created.meta.last_row_id);
-    }
-    await database.prepare(`UPDATE clients SET
-      company_name = CASE WHEN TRIM(company_name) = '' THEN ? ELSE company_name END,
-      agency_key = ?, lifecycle_status = ?, activity = ?, start_date = ?, payment_schedule = ?, monthly_fee = ?,
-      contract_status = ?, relationship_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-      .bind(profile.name, profile.agency, profile.lifecycleStatus, profile.activity, profile.startDate, profile.paymentSchedule,
-        profile.monthlyFee, profile.contractStatus, profile.relationshipStage, clientId).run();
-    idByCanonicalName.set(profile.name, clientId);
-    for (const alias of [profile.name, ...profile.aliases]) clientIds.set(normalizedName(alias), clientId);
-  }
-
-  const retainerStatements = seedData.retainers.flatMap((entry) => {
-    const clientId = idByCanonicalName.get(entry.clientName);
-    if (!clientId) return [];
-    const sourceKey = `${seedData.importKey}:retainer:${clientId}:${entry.year}:${entry.month}`;
-    return [database.prepare(`INSERT INTO client_monthly_retainers
-      (client_id, year, month, amount, status, notes, source_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(client_id, year, month) DO NOTHING`).bind(
-      clientId, entry.year, entry.month, entry.amount, entry.status, `Imported from ${seedData.sourceFile}.`, sourceKey,
-    )];
-  });
-
-  const ledgerStatements = seedData.ledger.flatMap((entry) => {
-    const clientId = idByCanonicalName.get(entry.clientName);
-    if (!clientId) return [];
-    const method = entry.type === "charge"
-      ? entry.category ? `Charge · ${entry.category}` : "Account charge"
-      : entry.category ? `Payment · ${entry.category}` : "Imported payment";
-    return [database.prepare(`INSERT OR IGNORE INTO client_financial_transactions
-      (client_id, document_id, type, amount, currency, transaction_date, payment_method, reference, notes, source_key)
-      VALUES (?, NULL, ?, ?, 'EGP', ?, ?, ?, ?, ?)`).bind(
-      clientId, entry.type, entry.amount, entry.transactionDate, method, seedData.sourceFile, entry.description, entry.sourceKey,
-    )];
-  });
-
-  await runInChunks(retainerStatements);
-  await runInChunks(ledgerStatements);
-  await database.prepare("INSERT OR IGNORE INTO workspace_data_imports (import_key, source_file) VALUES (?, ?)")
-    .bind(seedData.importKey, seedData.sourceFile).run();
   return true;
 }
 

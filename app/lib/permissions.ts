@@ -1,4 +1,5 @@
 export const ACCESS_PERMISSIONS = [
+  { key: "finance", label: "Treasury", description: "Monthly opening balances, income, expenses, and treasury categories." },
   { key: "dashboard", label: "Dashboard", description: "Agency overview, activity, and headline totals." },
   { key: "invoices", label: "Invoices", description: "Create and edit invoices." },
   { key: "quotations", label: "Quotations", description: "Create and edit quotations." },

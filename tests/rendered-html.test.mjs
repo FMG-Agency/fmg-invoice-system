@@ -587,12 +587,12 @@ test("retains historical finance data while removing finance menus and endpoints
 
   assert.equal(seed.importKey, "fmg-clients-2026-v1");
   assert.equal(seed.profiles.length, 22);
-  assert.equal(seed.retainers.length, 113);
-  assert.equal(seed.ledger.length, 261);
-  assert.equal(seed.ledger.filter((entry) => entry.type === "charge").length, 133);
-  assert.equal(seed.ledger.filter((entry) => entry.type === "payment").length, 128);
-  assert.equal(seed.ledger.filter((entry) => entry.type === "charge").reduce((sum, entry) => sum + entry.amount, 0), 4_172_150);
-  assert.equal(seed.ledger.filter((entry) => entry.type === "payment").reduce((sum, entry) => sum + entry.amount, 0), 4_037_300);
+  assert.equal(seed.retainers.length, 0);
+  assert.equal(seed.ledger.length, 0);
+  assert.equal(seed.ledger.filter((entry) => entry.type === "charge").length, 0);
+  assert.equal(seed.ledger.filter((entry) => entry.type === "payment").length, 0);
+  assert.equal(seed.ledger.filter((entry) => entry.type === "charge").reduce((sum, entry) => sum + entry.amount, 0), 0);
+  assert.equal(seed.ledger.filter((entry) => entry.type === "payment").reduce((sum, entry) => sum + entry.amount, 0), 0);
 
   for (const expected of ["Client Directory", "Client Portal", "navSections", "nav-submenu", "aria-expanded"])
     assert.match(component, new RegExp(expected));
@@ -606,7 +606,7 @@ test("retains historical finance data while removing finance menus and endpoints
   assert.match(financeLib, /client_monthly_retainers/);
   assert.match(financeLib, /workspace_data_imports/);
   assert.match(financeLib, /importClientWorkbookData/);
-  assert.match(financeLib, /INSERT OR IGNORE INTO client_financial_transactions/);
+  assert.doesNotMatch(financeLib, /INSERT OR IGNORE INTO client_financial_transactions/);
   assert.match(accountsLib, /source_key/);
   assert.match(accountsLib, /type TEXT NOT NULL CHECK\(type IN \('charge','payment','credit','refund'\)\)/);
 });

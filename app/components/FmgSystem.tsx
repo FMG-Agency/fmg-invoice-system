@@ -72,9 +72,10 @@ import { ProductionDirectoryPanel } from "./ProductionDirectoryPanel";
 import { InvoicePaymentDialog } from "./InvoicePaymentDialog";
 import { DocumentPdfPreview } from "./DocumentPdfPreview";
 import { ReadingSize } from "./ReadingSize";
+import { TreasuryPanel } from "./TreasuryPanel";
 import { WorkOrderPanel } from "./WorkOrderPanel";
 
-type View = "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
+type View = "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
 type Mutation = (body: Record<string, unknown>) => Promise<AppState>;
 const companyNames: Record<CompanyKey, string> = { fmg: "FMG Agency", digital_empire: "The Digital Empire" };
 type AuthState = {
@@ -196,6 +197,7 @@ const emptyHrState: HrState = {
 };
 
 const navItems: Array<{ id: View; label: string; eyebrow: string; icon: typeof LayoutDashboard; permission: AccessPermission | "users" }> = [
+  { id: "treasury", label: "Treasury", eyebrow: "Income & expenses", icon: CircleDollarSign, permission: "finance" },
   { id: "home", label: "Home", eyebrow: "Your workspace", icon: House, permission: "dashboard" },
   { id: "dashboard", label: "Dashboard", eyebrow: "Overview", icon: LayoutDashboard, permission: "dashboard" },
   { id: "standard-tasks", label: "Standard Tasks", eyebrow: "Monthly plan calendar", icon: CalendarRange, permission: "tasks" },
@@ -218,7 +220,7 @@ const navItems: Array<{ id: View; label: string; eyebrow: string; icon: typeof L
   { id: "users", label: "Users & Access", eyebrow: "Administrator", icon: ShieldCheck, permission: "users" },
 ];
 
-type NavGroupId = "production" | "documents" | "clients" | "services" | "people" | "administration";
+type NavGroupId = "finance" | "production" | "documents" | "clients" | "services" | "people" | "administration";
 type NavSection =
   | { id: "home" | "dashboard" | "tasks" | "standard-tasks"; item: View }
   | { id: NavGroupId; label: string; eyebrow: string; icon: typeof LayoutDashboard; items: View[] };
@@ -230,6 +232,7 @@ const navSections: NavSection[] = [
   { id: "standard-tasks", item: "standard-tasks" },
   { id: "production", label: "Production", eyebrow: "Orders, talent & crew", icon: FilePenLine, items: ["work-order", "production-directory"] },
   { id: "documents", label: "Documents", eyebrow: "Create & archive", icon: FileText, items: ["invoice", "quotation", "data"] },
+  { id: "finance", label: "Finance", eyebrow: "Monthly cashbook", icon: CircleDollarSign, items: ["treasury"] },
   { id: "clients", label: "Clients", eyebrow: "Directory & experience", icon: UsersRound, items: ["clients", "client-portal-admin"] },
   { id: "services", label: "Services", eyebrow: "Catalog & categories", icon: Sparkles, items: ["media-guide", "categories"] },
   { id: "people", label: "Employees", eyebrow: "Team & payroll", icon: UserRound, items: ["employees", "manual-requests", "attendance", "requests"] },
@@ -246,6 +249,7 @@ function navGroupForView(next: View): NavGroupId | null {
 }
 
 const viewCopy: Record<View, { eyebrow: string; title: string; description: string }> = {
+  treasury: {eyebrow:"FINANCE",title:"Treasury",description:"Monthly cashbook · opening balance, income, expenses, and closing balance."},
   "manual-requests": {eyebrow:"PEOPLE OPERATIONS",title:"Manual requests",description:"Record assignments, overtime, departure and absence permissions for an employee."},
   trash: {eyebrow:"RECENTLY DELETED",title:"Trash",description:"Recover deleted records within 7 days."},
   home: { eyebrow: "WELCOME TO FMG", title: "Make great work happen.", description: "Your people, projects and next steps. One place to begin." },
@@ -727,6 +731,7 @@ export function FmgSystem() {
             {view === "dashboard" && (canOpenView("invoice") || canOpenView("quotation")) && <button className="primary-button" onClick={() => chooseView(canOpenView("invoice") ? "invoice" : "quotation")}><Plus size={17} /> Create document</button>}
           </div>
 
+          {view === "treasury" && <TreasuryPanel showToast={showToast} />}
           {view === "home" && <HomePage name={auth.displayName || auth.username} role={auth.roleLabel} chooseView={chooseView} canOpenView={canOpenView} />}
           {view === "dashboard" && <Dashboard state={state} hrState={hrState} chooseView={chooseView} canOpenView={canOpenView} />}
           {view === "trash" && auth.isAdmin && <TrashPanel showToast={showToast} onRestored={() => void loadWorkspace()} />}
