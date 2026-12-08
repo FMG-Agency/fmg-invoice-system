@@ -2,7 +2,7 @@ export const ACCESS_PERMISSIONS = [
   { key: "dashboard", label: "Dashboard", description: "Agency overview, activity, and headline totals." },
   { key: "invoices", label: "Invoices", description: "Create and edit invoices." },
   { key: "quotations", label: "Quotations", description: "Create and edit quotations." },
-  { key: "clients", label: "Clients & accounts", description: "Client profiles, invoices, balances, payments, credits, and refunds." },
+  { key: "clients", label: "Clients", description: "Client profiles, contacts, and relationship details." },
   { key: "client_portal", label: "Client Portal", description: "Publish monthly client plans and manage the client-facing invoice portal." },
   { key: "employees", label: "Employees", description: "Employee profiles, salaries, commissions, and deductions." },
   { key: "attendance", label: "Attendance & payroll", description: "Biometric imports, attendance reviews, payroll, and Excel exports." },

@@ -181,7 +181,7 @@ export async function getClientPortalState(session: AuthSession, requestedClient
     year,
     years,
     invoices: session.clientId !== null && !clientAccess(session.roleLabel).invoices ? [] : account.invoices.filter((invoice) => !["Draft", "Rejected"].includes(invoice.status)),
-    summaries: session.clientId !== null && !clientAccess(session.roleLabel).invoices ? [] : account.summaries,
+    summaries: [],
     plans: session.clientId !== null && !clientAccess(session.roleLabel).plans ? [] : plansResult.results.map(mapPlan),
   };
 }

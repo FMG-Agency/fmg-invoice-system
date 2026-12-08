@@ -7,7 +7,7 @@ import { put } from "@vercel/blob";
 import { z } from "zod";
 import { ensureDocumentMetadata, reserveDocumentNumber, releaseDocumentSerial, releaseQuotationSerial } from "../../lib/document-metadata";
 import { database } from "../../lib/database";
-import { ensureClientFinanceDatabase, importClientWorkbookData } from "../../lib/client-finance";
+import { ensureClientFinanceDatabase } from "../../lib/client-finance";
 import { getSession, requireAuth, type AuthSession } from "../../lib/auth-server";
 import { canAccess, isOperationManager, type AccessPermission } from "../../lib/permissions";
 
@@ -288,7 +288,6 @@ async function ensureDatabase() {
       item.id, item.kind, item.name, item.price, JSON.stringify(item.services), JSON.stringify(item.services), item.appliesTo, item.bundleTotal, item.sortOrder,
     )));
   await ensureClientFinanceDatabase();
-  await importClientWorkbookData();
 }
 
 function responseError(error: unknown) {

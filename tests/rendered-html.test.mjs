@@ -194,7 +194,7 @@ test("ships the complete product, protected access, HR payroll, and Vercel stora
   assert.match(component, /Media Guide Catalog/);
   assert.match(component, /The Digital Empire/);
   assert.match(component, /company-switcher/);
-  assert.match(component, /Open client account/);
+  assert.doesNotMatch(component, /Open client account/);
   assert.match(clientAccountComponent, /CURRENT BALANCE/);
   assert.match(clientAccountComponent, /Total billed/);
   assert.match(clientAccountComponent, /Total received/);
@@ -206,8 +206,8 @@ test("ships the complete product, protected access, HR payroll, and Vercel stora
   assert.match(clientAccountComponent, /Credit note/);
   assert.match(clientAccountComponent, /Refund paid/);
   assert.match(clientAccountsApi, /requirePermission\(request, "clients"\)/);
-  assert.match(clientAccountsApi, /createTransaction/);
-  assert.match(clientAccountsApi, /deleteTransaction/);
+  assert.match(clientAccountsApi, /FINANCE_RETIRED/);
+  assert.doesNotMatch(clientAccountsApi, /createTransaction|deleteTransaction/);
   assert.match(clientAccountsLib, /inferredPaid/);
   assert.match(clientAccountsLib, /outstanding: Math\.max\(0, netBalance\)/);
   assert.match(clientAccountsMigration, /CREATE TABLE `client_financial_transactions`/);
@@ -574,7 +574,7 @@ test("upgrades existing production orders for Operations final approval", async 
   db.close();
 });
 
-test("ships the smart 2026 client workbook import and finance menu", async () => {
+test("retains historical finance data while removing finance menus and endpoints", async () => {
   const [component, financeComponent, financeApi, financeLib, accountsLib, seedText] = await Promise.all([
     readFile(new URL("app/components/FmgSystem.tsx", root), "utf8"),
     readFile(new URL("app/components/ClientFinancePanel.tsx", root), "utf8"),
@@ -594,15 +594,15 @@ test("ships the smart 2026 client workbook import and finance menu", async () =>
   assert.equal(seed.ledger.filter((entry) => entry.type === "charge").reduce((sum, entry) => sum + entry.amount, 0), 4_172_150);
   assert.equal(seed.ledger.filter((entry) => entry.type === "payment").reduce((sum, entry) => sum + entry.amount, 0), 4_037_300);
 
-  for (const expected of ["Client Directory", "Client Accounts", "Retainers", "Client Portal", "navSections", "nav-submenu", "aria-expanded"])
+  for (const expected of ["Client Directory", "Client Portal", "navSections", "nav-submenu", "aria-expanded"])
     assert.match(component, new RegExp(expected));
-  assert.match(component, /<ClientFinancePanel mode="accounts"/);
-  assert.match(component, /<ClientFinancePanel mode="monthly"/);
+  assert.doesNotMatch(component, /ClientFinancePanel|ClientAccountPanel|client-accounts|monthly-clients/);
+  assert.doesNotMatch(component, /Billing automation|Open client account/);
   assert.match(financeComponent, /Billed & charged/);
   assert.match(financeComponent, /Apply monthly plan/);
   assert.match(financeComponent, /saveRetainerRange/);
   assert.match(financeApi, /requirePermission\(request, "clients"\)/);
-  assert.match(financeApi, /saveRetainerRange/);
+  assert.match(financeApi, /FINANCE_RETIRED/);
   assert.match(financeLib, /client_monthly_retainers/);
   assert.match(financeLib, /workspace_data_imports/);
   assert.match(financeLib, /importClientWorkbookData/);
@@ -633,7 +633,7 @@ test("ships a private client invoice portal with publishable monthly Canva plans
   assert.match(component, /client-portal-admin/);
   assert.match(component, /auth\.clientId !== null/);
   assert.match(component, /<ClientPortalShell/);
-  assert.match(portalComponent, /Your account, made clear/);
+  assert.match(portalComponent, /Your invoices, in one place/);
   assert.match(portalComponent, /Every plan\. Every month\. One place/);
   assert.match(portalComponent, /Part 1 covers days 1–15/);
   assert.match(portalComponent, /16–\$\{String\(finalDay\)/);

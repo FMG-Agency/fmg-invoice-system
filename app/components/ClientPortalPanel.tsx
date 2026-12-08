@@ -19,7 +19,6 @@ import {
   Sun,
   Trash2,
   UserRound,
-  WalletCards,
 } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -104,11 +103,7 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
   }, [year]);
 
   const title = state?.client?.companyName || state?.client?.name || displayName;
-  const summary = state?.summaries[0];
   const monthPlans = state?.plans.filter((plan) => plan.month === month && plan.published) ?? [];
-  const dueInvoices = state?.invoices.filter((invoice) => invoice.remaining > 0) ?? [];
-  const totalDue = summary?.outstanding ?? dueInvoices.reduce((sum, invoice) => sum + invoice.remaining, 0);
-  const currency = summary?.currency || state?.invoices[0]?.currency || "EGP";
 
   return <div className={styles.portal} data-agency={state?.client?.agencyKey || "fmg"}>
     <header className={styles.portalHeader}>
@@ -120,13 +115,12 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
     <main className={styles.portalMain}>
       {loading && !state ? <div className={styles.portalLoading}><span /><strong>Preparing your private workspace…</strong></div> : error ? <div className={styles.portalError}><FileText size={24} /><h2>Portal unavailable</h2><p>{error}</p></div> : state?.client ? <>
         <section className={styles.clientWelcome}>
-          <div><span><Sparkles size={14} /> FMG × {title}</span><h1>{tab === "arrivals" ? "New arrivals, ready to capture." : tab === "invoices" ? "Your account, made clear." : "Every plan. Every month. One place."}</h1><p>{tab === "arrivals" ? "Keep FMG informed about new jewellery and share your photo album." : tab === "invoices" ? "Review issued invoices, see what has been paid, and open the document whenever you need it." : "Choose a month, then open Part 1 or Part 2 for the exact content period you need."}</p></div>
+          <div><span><Sparkles size={14} /> FMG × {title}</span><h1>{tab === "arrivals" ? "New arrivals, ready to capture." : tab === "invoices" ? "Your invoices, in one place." : "Every plan. Every month. One place."}</h1><p>{tab === "arrivals" ? "Keep FMG informed about new jewellery and share your photo album." : tab === "invoices" ? "Review issued invoices, see what has been paid, and open the document whenever you need it." : "Choose a month, then open Part 1 or Part 2 for the exact content period you need."}</p></div>
           <ClientBrandMark key={`hero-${state.client.id}-${state.client.portalLogoUpdatedAt}`} client={state.client} title={title} className={styles.welcomeMark} />
         </section>
 
         {tab === "arrivals" && state.client.id===ELEVE_CLIENT_ID ? <ProductArrivals client userId={userId} owner={rights.owner}/> : tab === "invoices" ? <>
-          <section className={styles.portalMetrics}>
-            <article className={styles.dueMetric}><span><WalletCards size={16} /> CURRENT AMOUNT DUE</span><strong>{money(totalDue, currency)}</strong><small>{dueInvoices.length ? `${dueInvoices.length} invoice${dueInvoices.length === 1 ? "" : "s"} awaiting payment` : "Your account is currently settled"}</small></article>
+          <section className={styles.portalMetrics} style={{gridTemplateColumns:"1fr"}}>
             <article><span>TOTAL ISSUED</span><strong>{state.invoices.length}</strong><small>Visible invoices in your portal</small></article>
           </section>
           <section className={styles.portalSection}>

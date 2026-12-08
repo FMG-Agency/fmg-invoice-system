@@ -62,8 +62,6 @@ import { formatDocumentDate, maskDocumentDate, parseDocumentDate } from "../lib/
 import { canAccess, type AccessPermission } from "../lib/permissions";
 import type { AppState, Category, Client, CompanyKey, DocumentDraft, DocumentRecord, HrState, LineItem, NotificationTargetView, QuotationCatalogItem, Settings } from "../types";
 import { AccessPanel } from "./AccessPanel";
-import { ClientAccountPanel } from "./ClientAccountPanel";
-import { ClientFinancePanel } from "./ClientFinancePanel";
 import { ClientPortalAdmin, ClientPortalShell } from "./ClientPortalPanel";
 import { AttendancePanel, EmployeesPanel, type HrMutation } from "./HrPanels";
 import { LoginCredentialsPanel } from "./LoginCredentialsPanel";
@@ -76,7 +74,7 @@ import { DocumentPdfPreview } from "./DocumentPdfPreview";
 import { ReadingSize } from "./ReadingSize";
 import { WorkOrderPanel } from "./WorkOrderPanel";
 
-type View = "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-accounts" | "monthly-clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
+type View = "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
 type Mutation = (body: Record<string, unknown>) => Promise<AppState>;
 const companyNames: Record<CompanyKey, string> = { fmg: "FMG Agency", digital_empire: "The Digital Empire" };
 type AuthState = {
@@ -208,8 +206,6 @@ const navItems: Array<{ id: View; label: string; eyebrow: string; icon: typeof L
   { id: "work-order", label: "Work Orders", eyebrow: "Approval pipeline", icon: FilePenLine, permission: "production" },
   { id: "production-directory", label: "Talent & Crew", eyebrow: "Models, photographers & crew", icon: Camera, permission: "production" },
   { id: "clients", label: "Client Directory", eyebrow: "Profiles & contacts", icon: UsersRound, permission: "clients" },
-  { id: "client-accounts", label: "Client Accounts", eyebrow: "Balances & ledger", icon: CircleDollarSign, permission: "clients" },
-  { id: "monthly-clients", label: "Retainers", eyebrow: "Monthly finance", icon: CalendarRange, permission: "clients" },
   { id: "client-portal-admin", label: "Client Portal", eyebrow: "Invoices & content plans", icon: Sparkles, permission: "client_portal" },
   { id: "employees", label: "Employees", eyebrow: "People & salaries", icon: UserRound, permission: "employees" },
   { id: "manual-requests", label: "Manual Requests", eyebrow: "Enter employee requests", icon: ClipboardList, permission: "attendance" },
@@ -234,7 +230,7 @@ const navSections: NavSection[] = [
   { id: "standard-tasks", item: "standard-tasks" },
   { id: "production", label: "Production", eyebrow: "Orders, talent & crew", icon: FilePenLine, items: ["work-order", "production-directory"] },
   { id: "documents", label: "Documents", eyebrow: "Create & archive", icon: FileText, items: ["invoice", "quotation", "data"] },
-  { id: "clients", label: "Clients", eyebrow: "Directory & experience", icon: UsersRound, items: ["clients", "client-accounts", "monthly-clients", "client-portal-admin"] },
+  { id: "clients", label: "Clients", eyebrow: "Directory & experience", icon: UsersRound, items: ["clients", "client-portal-admin"] },
   { id: "services", label: "Services", eyebrow: "Catalog & categories", icon: Sparkles, items: ["media-guide", "categories"] },
   { id: "people", label: "Employees", eyebrow: "Team & payroll", icon: UserRound, items: ["employees", "manual-requests", "attendance", "requests"] },
   { id: "administration", label: "Administration", eyebrow: "Settings & access", icon: Settings2, items: ["settings", "users", "trash"] },
@@ -261,9 +257,7 @@ const viewCopy: Record<View, { eyebrow: string; title: string; description: stri
   "media-guide": { eyebrow: "MEDIA GUIDE SERVICES", title: "Bundles and add-ons", description: "Manage every reusable Media Guide bundle, included service, add-on, and EGP price." },
   "work-order": { eyebrow: "PRODUCTION WORKFLOW", title: "Work orders", description: "Create, complete, lock, route, and print Media Guide production work orders." },
   "production-directory": { eyebrow: "PRODUCTION RESOURCES", title: "Talent & Crew", description: "Manage models, photographers, videographers, phone numbers, and the shared model catalogue." },
-  clients: { eyebrow: "CLIENT DIRECTORY", title: "Clients", description: "Profiles, invoices, payments, outstanding balances, and complete account history." },
-  "client-accounts": { eyebrow: "CLIENT FINANCE", title: "Client accounts", description: "See every client's charges, payments, credit, and live balance in one clear overview." },
-  "monthly-clients": { eyebrow: "MONTHLY CLIENTS", title: "Retainers", description: "Plan retainers by month, apply one amount across a period, and forecast annual client revenue." },
+  clients: { eyebrow: "CLIENT DIRECTORY", title: "Clients", description: "Client profiles, contacts, and relationship details." },
   "client-portal-admin": { eyebrow: "CLIENT EXPERIENCE", title: "Client Portal", description: "Publish each client's monthly content-plan links and prepare their private invoice dashboard." },
   employees: { eyebrow: "PEOPLE OPERATIONS", title: "Employees", description: "Titles, salaries, commissions, deductions, and biometric identities in one private directory." },
   attendance: { eyebrow: "ATTENDANCE & PAYROLL", title: "Attendance and payroll", description: "Import biometric Excel files, review every punch, and calculate payroll from the FMG Office Policy." },
@@ -738,8 +732,6 @@ export function FmgSystem() {
           {view === "trash" && auth.isAdmin && <TrashPanel showToast={showToast} onRestored={() => void loadWorkspace()} />}
           {(view === "tasks" || view === "standard-tasks") && <TasksPanel key={view} standard={view === "standard-tasks"} showToast={showToast} />}
           {view === "clients" && <ClientsPanel clients={state.clients} mutate={mutate} busy={busy} showToast={showToast} />}
-          {view === "client-accounts" && <ClientFinancePanel mode="accounts" initialClients={state.clients} showToast={showToast} />}
-          {view === "monthly-clients" && <ClientFinancePanel mode="monthly" initialClients={state.clients} showToast={showToast} />}
           {view === "client-portal-admin" && <ClientPortalAdmin showToast={showToast} />}
           {view === "manual-requests" && <ManualRequestsPanel employees={hrState.employees} onSaved={async () => { await loadHr(hrState.month); }} />}
           {view === "employees" && <EmployeesPanel state={hrState} mutate={mutateHr} busy={busy} showToast={showToast} />}
@@ -831,10 +823,9 @@ function ClientsPanel({ clients, mutate, busy, showToast }: { clients: Client[];
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Client | null>(null);
   const [open, setOpen] = useState(false);
-  const [accountClient, setAccountClient] = useState<Client | null>(null);
   const emptyClientInput: ClientInput = { name: "", companyName: "", ownerName: "", phone: "", email: "", address: "", notes: "", agencyKey: "fmg", lifecycleStatus: "prospect", activity: "", startDate: "", paymentSchedule: "", monthlyFee: 0, contractStatus: "not_set", relationshipStage: "" };
   const form = useForm<ClientInput>({ resolver: zodResolver(clientSchema), defaultValues: emptyClientInput });
-  const filtered = clients.filter((client) => [client.name, client.companyName, client.ownerName, client.phone, client.email, client.activity, client.paymentSchedule].some((value) => value.toLowerCase().includes(query.toLowerCase())));
+  const filtered = clients.filter((client) => [client.name, client.companyName, client.ownerName, client.phone, client.email, client.activity].some((value) => value.toLowerCase().includes(query.toLowerCase())));
   function openForm(client?: Client) {
     setEditing(client ?? null); setOpen(true);
     form.reset(client ? { name: client.name, companyName: client.companyName, ownerName: client.ownerName, phone: client.phone, email: client.email, address: client.address, notes: client.notes, agencyKey: client.agencyKey, lifecycleStatus: client.lifecycleStatus, activity: client.activity, startDate: client.startDate, paymentSchedule: client.paymentSchedule, monthlyFee: client.monthlyFee, contractStatus: client.contractStatus, relationshipStage: client.relationshipStage } : emptyClientInput);
@@ -848,21 +839,19 @@ function ClientsPanel({ clients, mutate, busy, showToast }: { clients: Client[];
   }
   return <section className="panel data-panel">
     <div className="toolbar"><div className="filter-search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search the client directory" /></div><button className="primary-button" onClick={() => openForm()}><Plus size={17} /> Add client</button></div>
-    {filtered.length ? <div className="table-scroll"><table className="data-table client-directory-table"><thead><tr><th>Client</th><th>Agency & status</th><th>Activity</th><th>Monthly plan</th><th>Contact</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{filtered.map((client) => <tr key={client.id}>
+    {filtered.length ? <div className="table-scroll"><table className="data-table client-directory-table"><thead><tr><th>Client</th><th>Agency & status</th><th>Activity</th><th>Contact</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{filtered.map((client) => <tr key={client.id}>
       <td><div className="client-cell"><span className="avatar-soft">{initials(client.companyName || client.name)}</span><span><strong>{client.companyName || client.name}</strong><small>{client.relationshipStage ? `${client.relationshipStage.toUpperCase()} RELATIONSHIP` : client.name}</small></span></div></td>
       <td><div className="client-profile-tags"><span className="company-mini">{client.agencyKey === "digital_empire" ? "TDE" : "FMG"}</span><span className={`client-life client-life-${client.lifecycleStatus}`}>{client.lifecycleStatus}</span></div></td>
       <td><strong className="table-main">{client.activity || "Not set"}</strong><small className="table-sub">{client.contractStatus === "contract" ? "Contract" : client.contractStatus === "no_contract" ? "No contract" : "Contract not set"}</small></td>
-      <td><strong className="table-main">{client.monthlyFee ? money(client.monthlyFee) : "—"}</strong><small className="table-sub">{client.paymentSchedule || "No collection schedule"}</small></td>
       <td><strong className="table-main">{client.ownerName || "Not provided"}</strong><small className="table-sub">{client.phone || client.email || "No contact details"}</small></td>
-      <td><div className="row-actions"><button className="account-action" onClick={() => setAccountClient(client)} title="Open client account"><CircleDollarSign size={16} /><span>Account</span></button><button onClick={() => openForm(client)} aria-label="Edit client"><Pencil size={16} /></button><button className="danger" onClick={() => remove(client)} aria-label="Delete client"><Trash2 size={16} /></button></div></td>
-    </tr>)}</tbody></table></div> : <EmptyPanel icon={UsersRound} title={query ? "No matching clients" : "Build your client directory"} body={query ? "Try a different name, activity, schedule, or contact." : "Add a client once and their details will flow into every invoice and quotation."} action={!query ? <button className="small-primary" onClick={() => openForm()}><Plus size={15} /> Add first client</button> : undefined} />}
-    {open && <Modal title={editing ? "Edit client" : "Add a client"} description="Profile, commercial terms, and collection details stay connected to every document and account entry." onClose={() => setOpen(false)}><form className="modal-form client-profile-form" onSubmit={submit}>
+      <td><div className="row-actions"><button onClick={() => openForm(client)} aria-label="Edit client"><Pencil size={16} /></button><button className="danger" onClick={() => remove(client)} aria-label="Delete client"><Trash2 size={16} /></button></div></td>
+    </tr>)}</tbody></table></div> : <EmptyPanel icon={UsersRound} title={query ? "No matching clients" : "Build your client directory"} body={query ? "Try a different name, activity, or contact." : "Add a client once and their details will flow into every invoice and quotation."} action={!query ? <button className="small-primary" onClick={() => openForm()}><Plus size={15} /> Add first client</button> : undefined} />}
+    {open && <Modal title={editing ? "Edit client" : "Add a client"} description="Manage client identity, contacts, and relationship details." onClose={() => setOpen(false)}><form className="modal-form client-profile-form" onSubmit={submit}>
       <div className="client-form-section"><span>Identity & contact</span><div className="form-grid"><Field label="Client name" error={form.formState.errors.name?.message}><input {...form.register("name")} placeholder="e.g. Glow" /></Field><Field label="Company name" hint="Optional"><input {...form.register("companyName")} placeholder="e.g. Glow Cosmetics" /></Field><Field label="Contact person" hint="Optional"><input {...form.register("ownerName")} placeholder="Full name" /></Field><Field label="Phone number" hint="Optional"><input {...form.register("phone")} placeholder="+20…" /></Field><Field label="Email" hint="Optional" error={form.formState.errors.email?.message}><input {...form.register("email")} placeholder="hello@company.com" /></Field><Field label="Address" hint="Optional"><input {...form.register("address")} placeholder="City, country" /></Field></div></div>
       <div className="client-form-section"><span>Commercial profile</span><div className="form-grid"><Field label="Agency"><select {...form.register("agencyKey")}><option value="fmg">FMG Agency</option><option value="digital_empire">The Digital Empire</option></select></Field><Field label="Client status"><select {...form.register("lifecycleStatus")}><option value="active">Active</option><option value="inactive">Inactive</option><option value="shoot">One-off shoot</option><option value="prospect">Prospect</option></select></Field><Field label="Activity" hint="Optional"><input {...form.register("activity")} placeholder="Gold, fashion, systems…" /></Field><Field label="Start date" hint="Optional"><input type="date" {...form.register("startDate")} /></Field><Field label="Relationship stage"><select {...form.register("relationshipStage")}><option value="">Not set</option><option value="new">New</option><option value="old">Old</option></select></Field><Field label="Contract"><select {...form.register("contractStatus")}><option value="not_set">Not set</option><option value="contract">Contract</option><option value="no_contract">No contract</option></select></Field></div></div>
-      <div className="client-form-section"><span>Billing automation</span><div className="form-grid"><Field label="Default monthly fee"><input type="number" min="0" step="1" {...form.register("monthlyFee", { valueAsNumber: true })} placeholder="50000" /></Field><Field label="Collection schedule" hint="Optional"><input {...form.register("paymentSchedule")} placeholder="25th of every month" /></Field><Field label="Notes" wide hint="Optional"><textarea {...form.register("notes")} rows={3} placeholder="Internal notes about this client" /></Field></div></div>
+      <div className="client-form-section"><span>Internal notes</span><div className="form-grid"><Field label="Notes" wide hint="Optional"><textarea {...form.register("notes")} rows={3} placeholder="Internal notes about this client" /></Field></div></div>
       <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setOpen(false)}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : "Add client"}</button></div>
     </form></Modal>}
-    {accountClient && <ClientAccountPanel key={accountClient.id} client={accountClient} onClose={() => setAccountClient(null)} showToast={showToast} />}
   </section>;
 }
 
