@@ -383,6 +383,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [state, setState] = useState<ProductionState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [convertingOrderId, setConvertingOrderId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [completing, setCompleting] = useState<ProductionWorkOrder | null>(null);
   const [adminEditing, setAdminEditing] = useState<ProductionWorkOrder | null>(null);
@@ -567,6 +568,20 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     }
   }
 
+  async function convertToInvoice(order: ProductionWorkOrder) {
+    if (saving || convertingOrderId !== null) return;
+    setConvertingOrderId(order.id);
+    try {
+      await mutate({ action: "convertInvoice", id: order.id });
+      showToast(`${order.code} converted to invoice successfully.`);
+      await onWorkspaceChanged?.();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not create invoice.");
+    } finally {
+      setConvertingOrderId(null);
+    }
+  }
+
   function printWorkOrder() {
     if (!previewOrder) return;
     const cleanup = () => document.body.classList.remove("work-order-printing");
@@ -657,6 +672,13 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
               <span className={styles.locked}><LockKeyhole size={14} /> {finalApproved ? canManagerEdit ? "Final · editable" : "Final locked" : "Stage locked"}</span>
               <span className={styles.expandControl}><span>{expanded ? "Hide details" : "View details"}</span><ChevronDown className={expanded ? styles.chevronOpen : ""} size={18} /></span>
             </button>
+            <div className={styles.invoiceOverview}>
+              <div className={`${styles.invoiceStatus} ${order.draftInvoiceId ? styles.invoiceConverted : ""}`}>
+                <span className={styles.invoiceStatusIcon}>{order.draftInvoiceId ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
+                <span><strong>{order.draftInvoiceId ? "Converted to invoice" : "Not converted to invoice"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice created" : finalApproved ? "Ready to create an invoice" : "Complete and approve this order first"}</small></span>
+              </div>
+              {order.draftInvoiceId ? onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button> : canCreate && <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>}
+            </div>
           </header>
 
           {expanded && <div id={`work-order-details-${order.id}`} className={styles.orderDetails}>
@@ -671,15 +693,12 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <ContentBrief order={order} />
           {order.accountNote && <p className={styles.cardNote}><NotebookPen size={14} /><span><strong>Account note</strong>{order.accountNote}</span></p>}
           {!pending && !pendingContent && <section className={styles.productionSummary}><header><span><UsersRound size={15} /> PRODUCTION RESOURCES</span><strong>{order.productionOptions.length} assigned</strong></header><div>{order.productionOptions.slice(0, 5).map((option) => <span key={option.id}><small>{option.type === "custom" && option.customLabel ? option.customLabel : optionLabels[option.type]}</small><strong>{option.name}</strong><em>{option.billingMode === "extra" ? `${money(option.price)} extra` : "Included"}</em></span>)}{order.productionOptions.length > 5 && <span className={styles.moreResources}><strong>+{order.productionOptions.length - 5}</strong><small>more resources</small></span>}</div></section>}
-          {finalApproved && order.draftInvoiceCode && <div className={styles.invoiceDraftBadge}><FileCheck2 size={15} /><span><small>DRAFT INVOICE CREATED</small><strong>{order.draftInvoiceCode}</strong></span></div>}
           <footer>
             <small>{pendingContent ? "Waiting for content references and notes" : pending ? `Submitted ${order.accountSubmittedAt.slice(0, 10)}` : pendingOperations ? `Previously approved by ${order.productionManagerName}` : `Approved by ${order.productionManagerName || order.operationManagerName}`}</small>
             <div>
               {pending && canComplete && <button className={styles.completeButton} onClick={() => openCompletion(order)}><FileCheck2 size={15} /> Complete & approve</button>}
               {canManagerEdit && <button className={styles.previewButton} onClick={() => openAdminEdit(order)}><Pencil size={15} /> Edit work order</button>}
               {finalApproved && <button className={styles.previewButton} onClick={() => setPreviewOrder(order)}><Eye size={15} /> Open final order</button>}
-              {finalApproved && !order.draftInvoiceId && canCreate && <button className={styles.completeButton} disabled={saving} onClick={async () => {try {const next = await mutate({action:"convertInvoice",id:order.id}); await onWorkspaceChanged?.(); const invoice = next.orders.find(item => item.id === order.id)?.draftInvoiceId; showToast("Invoice created successfully."); if(invoice) onOpenDraftInvoice?.(invoice);} catch(error){showToast(error instanceof Error ? error.message : "Could not create invoice.");}}}><FileCheck2 size={15}/> Convert to invoice</button>}
-              {finalApproved && order.draftInvoiceId && onOpenDraftInvoice && <button className={styles.completeButton} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><FileCheck2 size={15} /> Open Draft invoice</button>}
               {state.role === "administrator" && <button className={styles.deleteButton} disabled={saving} onClick={() => void deleteOrder(order)}><Trash2 size={15} /> Delete</button>}
             </div>
           </footer>

@@ -130,10 +130,20 @@
 .productionSummary > div em { color: var(--yellow-ink); font-size: 7px; font-style: normal; font-weight: 800; }
 .productionSummary > div .moreResources { align-items: center; justify-content: center; text-align: center; }
 .productionSummary > div .moreResources strong { color: var(--yellow-ink); font-size: 13px; }
-.invoiceDraftBadge { margin: 0 18px 13px 21px; padding: 9px 10px; border: 1px solid color-mix(in srgb, #33a768 42%, var(--line)); border-radius: 9px; background: color-mix(in srgb, #33a768 10%, var(--surface)); color: color-mix(in srgb, #176f42 80%, var(--ink)); display: flex; align-items: center; gap: 8px; }
-.invoiceDraftBadge span { display: flex; flex-direction: column; gap: 1px; }
-.invoiceDraftBadge small { font-size: 7px; font-weight: 850; letter-spacing: .7px; }
-.invoiceDraftBadge strong { font-size: 10px; }
+.invoiceOverview { min-width: 0; padding: 12px 18px 12px 21px; border-top: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.invoiceStatus { min-width: 0; flex: 1 1 180px; display: flex; align-items: center; gap: 10px; }
+.invoiceStatusIcon { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 10px; background: var(--surface-2); color: var(--muted); display: grid; place-items: center; }
+.invoiceStatus > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.invoiceStatus strong { color: var(--ink); font-size: 11px; font-weight: 800; }
+.invoiceStatus small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.invoiceConverted .invoiceStatusIcon { background: color-mix(in srgb, #33a768 14%, var(--surface)); color: color-mix(in srgb, #33a768 75%, var(--ink)); }
+.invoiceConverted small { color: var(--ink); font-weight: 700; }
+.invoiceOverview .invoiceAction { min-height: 38px; max-width: 100%; padding: 9px 12px; font-size: 10px; justify-content: center; }
+.invoiceAction svg { flex-shrink: 0; }
+.invoiceAction:disabled { opacity: .55; cursor: not-allowed; }
+.invoiceAction:focus-visible { outline: 2px solid var(--yellow-ink); outline-offset: 3px; }
+.convertingIcon { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .convertingIcon { animation: none; } }
 .orderDetails > footer { min-height: 58px; padding: 11px 18px 11px 21px; border-top: 1px solid var(--line); background: var(--surface-2); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .orderDetails > footer > small { color: var(--muted); font-size: 8px; }
 .orderDetails > footer > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -395,12 +405,13 @@
   .orderSort { min-width: 0; }
   .orderSort select { flex: 1; }
   .resultCount { justify-self: start; padding: 3px 6px 5px; }
-  .orderCardToggle, .orderScope, .orderDetails > footer { padding-right: 13px; padding-left: 16px; }
+  .orderCardToggle, .orderScope, .orderDetails > footer, .invoiceOverview { padding-right: 13px; padding-left: 16px; }
+  .invoiceOverview .invoiceAction { flex: 1 1 100%; }
   .orderIdentity > div { align-items: flex-start; flex-direction: column; gap: 5px; }
   .orderCard h3 { white-space: normal; }
   .locked { padding: 5px; border: 1px solid var(--line); border-radius: 7px; }
   .locked svg { margin: 0; }
-  .workflowTrack, .cardNote, .productionSummary, .invoiceDraftBadge { margin-right: 13px; margin-left: 16px; }
+  .workflowTrack, .cardNote, .productionSummary { margin-right: 13px; margin-left: 16px; }
   .productionSummary > div { grid-template-columns: 1fr; }
   .previewToolbar > div:last-child { grid-template-columns: 1fr; }
 }
