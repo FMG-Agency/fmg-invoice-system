@@ -10,9 +10,10 @@ const cents=z.number().int().min(-100_000_000_000).max(100_000_000_000);
 const base={month:monthSchema,version:z.number().int().nonnegative()};
 const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('opening'),...base,amountCents:cents}),
- z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable()}),
+ z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),subcategoryId:z.number().int().positive('اختر التصنيف الفرعي.').optional(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable()}),
  z.object({action:z.literal('delete'),...base,id:z.string().uuid()}),
  z.object({action:z.literal('category'),month:monthSchema,kind:z.enum(['income','expense']),name:z.string().trim().min(1).max(80)}),
+ z.object({action:z.literal('subcategory'),month:monthSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),name:z.string().trim().min(1).max(80)}),
  z.object({action:z.literal('method'),month:monthSchema,name:z.string().trim().min(1).max(80)}),
 ]);
 function errorResponse(e:unknown) {if(e instanceof z.ZodError)return Response.json({error:e.issues[0].message},{status:400});if(String(e).includes('treasury_changed'))return Response.json({error:'الحركات اتغيرت أثناء التعديل. تم تحديث البيانات؛ راجعها وحاول مرة أخرى.'},{status:409});console.error('Treasury request failed',e);return Response.json({error:'تعذر حفظ حركة الخزنة. حاول مرة أخرى.'},{status:500});}
@@ -25,11 +26,16 @@ export async function POST(request:Request) {
  try {
   const p=schema.parse(await request.json());await ensureTreasury();
   if(p.action==='category')await database.prepare('INSERT OR IGNORE INTO treasury_categories(kind,name) VALUES (?,?)').bind(p.kind,p.name).run();
+  else if(p.action==='subcategory'){
+   if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first())return Response.json({error:'اختر التصنيف الرئيسي الصحيح أولًا.'},{status:400});
+   await database.prepare('INSERT OR IGNORE INTO treasury_subcategories(category_id,name) VALUES (?,?)').bind(p.categoryId,p.name).run();
+  }
   else if(p.action==='method')await database.prepare('INSERT OR IGNORE INTO treasury_methods(name) VALUES (?)').bind(p.name).run();
   else {
    if(p.action==='save') {
     if(!p.date.startsWith(p.month+'-'))return Response.json({error:'تاريخ الحركة لازم يكون داخل الشهر المختار.'},{status:400});
     if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first()||!await database.prepare('SELECT id FROM treasury_methods WHERE id=?').bind(p.methodId).first())return Response.json({error:'اختر تصنيفًا وطريقة دفع صحيحين.'},{status:400});
+    if(!p.subcategoryId||!await database.prepare('SELECT id FROM treasury_subcategories WHERE id=? AND category_id=?').bind(p.subcategoryId,p.categoryId).first())return Response.json({error:'اختر تصنيفًا فرعيًا تابعًا للتصنيف الرئيسي. لو الصفحة قديمة اعمل تحديث.'},{status:400});
     if(p.clientId&&!await database.prepare('SELECT id FROM clients WHERE id=?').bind(p.clientId).first())return Response.json({error:'العميل غير موجود.'},{status:400});
     if(p.workOrderId&&!await database.prepare('SELECT id FROM production_work_orders WHERE id=? AND client_id=?').bind(p.workOrderId,p.clientId).first())return Response.json({error:'أمر الشغل لازم يكون تابعًا للعميل المختار.'},{status:400});
    }
@@ -41,8 +47,8 @@ export async function POST(request:Request) {
    } else {
     if(p.editing) {
      statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND month=?) THEN 1 ELSE 0 END').bind(p.id,p.month));
-     statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,method_id=?,amount_cents=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
-    } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,method_id,amount_cents,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
+     statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,subcategory_id=?,method_id=?,amount_cents=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
+    } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
    }
    statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(p.month),database.prepare('DELETE FROM treasury_guard'));
    await database.batch(statements);
