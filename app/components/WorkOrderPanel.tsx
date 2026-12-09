@@ -31,6 +31,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProductionCatalogOption, ProductionCostOption, ProductionCrewCategory, ProductionOptionType, ProductionState, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../types";
 import styles from "./WorkOrderPanel.module.css";
+import { cairoToday, canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../lib/work-order-dates";
 
 type AccountDraft = {
   documentType: "media_guide";
@@ -76,15 +77,6 @@ const emptyState: ProductionState = {
   pendingOperationsCount: 0,
   finalApprovedCount: 0,
 };
-
-function cairoToday() {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Africa/Cairo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
 
 function blankAccountDraft(): AccountDraft {
   return { documentType: "media_guide", clientId: 0, bundles: [], addons: [], workDate: cairoToday(), accountNote: "", contentNote:"", contentReferences:[] };
@@ -474,6 +466,8 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const canCreate = state.role === "account_manager" || state.role === "administrator";
   const canComplete = state.role === "account_manager" || state.role === "administrator";
   const canManagerEdit = canCreate;
+  const canBackdate = state.role === "administrator";
+  const today = cairoToday();
 
   function toggleOrderDetails(orderId: number) {
     setExpandedOrderIds((current) => current.includes(orderId)
@@ -497,6 +491,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   async function createOrder(event: React.FormEvent) {
     event.preventDefault();
     if (!accountDraft.clientId || !accountDraft.bundles.length || !accountDraft.workDate) return showToast("Choose the client, at least one bundle, and production date.");
+    if (!canSetWorkOrderDate(accountDraft.workDate, canBackdate)) return showToast(WORK_ORDER_DATE_ERROR);
     const confirmed = window.confirm("حفظ أمر الشغل؟ يمكنك تعديل التفاصيل واستكمال الموارد بعد الحفظ.");
     if (!confirmed) return;
     try {
@@ -541,6 +536,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     event.preventDefault();
     if (!adminEditing || !adminDraft) return;
     if (!adminDraft.clientId || !adminDraft.bundles.length || !adminDraft.workDate) return showToast("Choose the client, at least one bundle, and production date.");
+    if (!canSetWorkOrderDate(adminDraft.workDate, canBackdate, adminEditing.workDate)) return showToast(WORK_ORDER_DATE_ERROR);
     const confirmed = window.confirm("Save these manager corrections? The work order will stay in its current approval stage.");
     if (!confirmed) return;
     try {
@@ -722,7 +718,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
         <div className={styles.formGrid}>
           <label><span>Work order type</span><select value={accountDraft.documentType} disabled><option value="media_guide">Media Guide work order</option></select></label>
           <label><span>Client</span><select required value={accountDraft.clientId || ""} onChange={(event) => setAccountDraft({ ...accountDraft, clientId: Number(event.target.value) })}><option value="">Choose client</option>{state.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
-          <label><span>Production date <small>Past dates allowed</small></span><input required type="date" value={accountDraft.workDate} onChange={(event) => setAccountDraft({ ...accountDraft, workDate: event.target.value })} /></label>
+          <label><span>Production date <small>{canBackdate ? "Past dates allowed · Administrator" : "Today or a future date · Cairo time"}</small></span><input required type="date" min={canBackdate ? undefined : today} value={accountDraft.workDate} onChange={(event) => setAccountDraft({ ...accountDraft, workDate: event.target.value })} /></label>
           <div className={styles.wide}><BundlesEditor available={bundles} selected={accountDraft.bundles} onChange={(selectedBundles) => setAccountDraft((current) => ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }))} /></div>
           <div className={styles.wide}><AddonsEditor available={matchingAddons} selected={accountDraft.addons} bundleSelected={Boolean(accountDraft.bundles.length)} onChange={(selectedAddons) => setAccountDraft({ ...accountDraft, addons: selectedAddons })} /></div>
           <label className={styles.wide}><span>Content notes</span><textarea rows={3} maxLength={5000} value={accountDraft.contentNote} onChange={event => setAccountDraft({...accountDraft,contentNote:event.target.value})} placeholder="Creative direction and shoot instructions" /></label>
@@ -755,7 +751,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
         <div className={styles.formGrid}>
           <label><span>Work order type</span><select value="media_guide" disabled><option value="media_guide">Media Guide work order</option></select></label>
           <label><span>Client</span><select required value={adminDraft.clientId || ""} onChange={(event) => setAdminDraft({ ...adminDraft, clientId: Number(event.target.value) })}><option value="">Choose client</option>{state.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
-          <label><span>Production date</span><input required type="date" value={adminDraft.workDate} onChange={(event) => setAdminDraft({ ...adminDraft, workDate: event.target.value })} /></label>
+          <label><span>Production date <small>{canBackdate ? "Past dates allowed · Administrator" : adminEditing.workDate < today ? "Keep the saved date, or choose today or later" : "Today or a future date · Cairo time"}</small></span><input required type="date" min={canBackdate || (adminDraft.workDate === adminEditing.workDate && adminEditing.workDate < today) ? undefined : today} value={adminDraft.workDate} onChange={(event) => setAdminDraft({ ...adminDraft, workDate: event.target.value })} /></label>
           <label><span>Call time <small>Optional before completion</small></span><input type="time" value={adminDraft.callTime} onChange={(event) => setAdminDraft({ ...adminDraft, callTime: event.target.value })} /></label>
           <div className={styles.wide}><BundlesEditor available={bundles} selected={adminDraft.bundles} onChange={(selectedBundles) => setAdminDraft((current) => current ? ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }) : current)} /></div>
           <div className={styles.wide}><AddonsEditor available={adminAddons} selected={adminDraft.addons} bundleSelected={Boolean(adminDraft.bundles.length)} onChange={(selectedAddons) => setAdminDraft({ ...adminDraft, addons: selectedAddons })} /></div>

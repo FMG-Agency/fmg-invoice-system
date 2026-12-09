@@ -4,6 +4,7 @@ import { reserveWorkOrderNumber, releaseDocumentSerial } from "../../lib/documen
 import { z } from "zod";
 import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
+import { canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../../lib/work-order-dates";
 import { notifyUsers, administratorUserIds, workflowRecipientUserIds } from "../../lib/notifications";
 import type { ProductionCostOption, ProductionCrewMember, ProductionState, ProductionWorkflowRole, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../../types";
 
@@ -631,6 +632,7 @@ export async function POST(request: Request) {
       ]);
     } else if (payload.action === "create") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create and submit a work order.");
+      if (!canSetWorkOrderDate(payload.data.workDate, session.isAdmin)) return accessDenied(WORK_ORDER_DATE_ERROR);
       const { client, bundles, addons } = await resolveScope(payload.data);
       const bundle = bundles[0];
       const primaryAddon = addons[0] ?? null;
@@ -689,11 +691,12 @@ export async function POST(request: Request) {
     } else if (payload.action === "managerEdit") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only the responsible Account Manager or administrator can edit work orders.");
       const existing = await database.prepare(`SELECT id, status, content_required AS contentRequired, content_submitted_at AS contentSubmittedAt, final_approved_at AS finalApprovedAt,
-          created_by_user_id AS createdByUserId, production_manager_user_id AS productionManagerUserId
+          work_date AS workDate, created_by_user_id AS createdByUserId, production_manager_user_id AS productionManagerUserId
         FROM production_work_orders WHERE id = ?`)
-        .bind(payload.id).first<{ id: number; status: string; contentRequired: number; contentSubmittedAt: string; finalApprovedAt: string; createdByUserId: number; productionManagerUserId: number | null }>();
+        .bind(payload.id).first<{ id: number; workDate: string; status: string; contentRequired: number; contentSubmittedAt: string; finalApprovedAt: string; createdByUserId: number; productionManagerUserId: number | null }>();
       if (!existing) return Response.json({ error: "Work order not found." }, { status: 404 });
       if(!session.isAdmin&&existing.createdByUserId!==session.userId)return accessDenied("This work order belongs to another Account Manager.");
+      if (!canSetWorkOrderDate(payload.data.workDate, session.isAdmin, existing.workDate)) return accessDenied(WORK_ORDER_DATE_ERROR);
       const scope = await resolveScope(payload.data);
       const { client, bundles, addons } = scope;
       const bundle = bundles[0];

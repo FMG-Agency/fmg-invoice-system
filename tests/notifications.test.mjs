@@ -37,7 +37,8 @@ test('isolated Account Manager owned work order workflow; device ownership and d
     await db.prepare('INSERT INTO auth_users (id, username, role_label, password_hash, password_salt, password_iterations, is_admin, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, 'test-' + id, role, 'fixture', 'fixture', 1, admin, client).run();
   }
   const request = body => new Request('https://fmg.test/api/notifications', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://fmg.test' }, body: JSON.stringify(body) });
-  const response = await app.createOrder(request({ action: 'create', data: { documentType: 'media_guide', clientId: 1, bundles: [{ id: 'test-bundle', catalogId: 3, name: 'Test bundle', price: 10, inputs: [], outputs: [] }], addons: [], workDate: '2026-09-07', accountNote: 'Isolated test only', contentNote:'Creative direction', contentReferences:['https://example.com/moodboard'] } }));
+  const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const response = await app.createOrder(request({ action: 'create', data: { documentType: 'media_guide', clientId: 1, bundles: [{ id: 'test-bundle', catalogId: 3, name: 'Test bundle', price: 10, inputs: [], outputs: [] }], addons: [], workDate, accountNote: 'Isolated test only', contentNote:'Creative direction', contentReferences:['https://example.com/moodboard'] } }));
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.orders[0].status, 'pending_production');
