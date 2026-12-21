@@ -1,4 +1,5 @@
 import { convertQuotationToInvoice } from "../../lib/quotation-conversion";
+import { notifyDocumentCreated } from "../../lib/document-notices";
 import { hasOwnQuotationAccess } from "../../lib/permissions";
 import { archiveStatement, trashDelete } from '../../lib/trash';
 import type { DocumentRecord } from "../../types";
@@ -603,9 +604,10 @@ export async function POST(request: Request) {
         await database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, category_id = ?, date = ?, valid_until = ?, prepared_by = ?, currency = ?, project = ?, status = ?, items_json = ?, subtotal = ?, discount = ?, tax = ?, total = ?, payment_terms = ?, notes_exclusions = ?, pdf_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
           .bind(data.companyKey, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, data.id).run();
       } else {
-        await database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
+        const inserted = await database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .bind(data.type, data.companyKey, generatedCode, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, session.userId, session.displayName || session.username).run();
+        await notifyDocumentCreated(Number(inserted.meta.last_row_id));
       }
     }
 

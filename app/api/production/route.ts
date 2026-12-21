@@ -5,6 +5,7 @@ import { z } from "zod";
 import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
 import { canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../../lib/work-order-dates";
+import { notifyDocumentCreated } from "../../lib/document-notices";
 import { notifyUsers, administratorUserIds, workflowRecipientUserIds } from "../../lib/notifications";
 import type { ProductionCostOption, ProductionCrewMember, ProductionState, ProductionWorkflowRole, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../../types";
 
@@ -541,7 +542,7 @@ async function ensureDraftInvoice(input: DraftInvoiceInput) {
   const clientPart = input.scope.client.name.trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, "-").replace(/^-|-$/g, "") || "CLIENT";
   const generatedCode = `${clientPart}-${category.prefix}${String(input.workOrderId).padStart(4, "0")}`;
 
-  await database.prepare(`INSERT OR IGNORE INTO documents
+  const inserted = await database.prepare(`INSERT OR IGNORE INTO documents
     (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project,
       status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, production_work_order_id, created_by_user_id, created_by_name)
     VALUES ('invoice', ?, ?, ?, ?, ?, '', ?, 'EGP', ?, 'Draft', ?, ?, 0, 0, ?, ?, ?, '', ?, ?, ?)`)
@@ -552,6 +553,7 @@ async function ensureDraftInvoice(input: DraftInvoiceInput) {
   const created = await database.prepare("SELECT id, generated_code AS generatedCode FROM documents WHERE production_work_order_id = ?")
     .bind(input.workOrderId).first<{ id: number; generatedCode: string }>();
   if (!created) throw new Error("The work order was approved, but its draft invoice could not be created.");
+  if (inserted.meta.changes === 1) await notifyDocumentCreated(created.id);
   return created;
 }
 

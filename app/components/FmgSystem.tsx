@@ -452,19 +452,26 @@ export function FmgSystem() {
   }, []);
 
   useEffect(() => {
-    if (!auth.authenticated || auth.clientId !== null) return;
+    if (!auth.authenticated || auth.clientId !== null || loading) return;
     const timer = window.setTimeout(() => {
-      const requestedView = new URLSearchParams(window.location.search).get("view") as NotificationTargetView | null;
+      const query = new URLSearchParams(window.location.search);
+      const requestedView = query.get("view") as NotificationTargetView | null;
       if (requestedView && canOpenView(requestedView)) {
-        setView(requestedView);
-        setOpenNavGroup(navGroupForView(requestedView));
         window.history.replaceState({}, "", window.location.pathname);
+        const documentId = Number(query.get("document"));
+        if ((requestedView === "invoice" || requestedView === "quotation") && query.has("document")) {
+          if (Number.isSafeInteger(documentId) && documentId > 0) void openNotificationTarget(requestedView, documentId);
+          else showToast("This document link is invalid.");
+        } else {
+          setView(requestedView);
+          setOpenNavGroup(navGroupForView(requestedView));
+        }
       }
     }, 0);
     return () => window.clearTimeout(timer);
-    // The URL is only consumed after the signed-in user's permissions are known.
+    // Consume document links after permissions and the workspace are ready.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auth.authenticated, auth.clientId, auth.permissions, auth.isAdmin]);
+  }, [auth.authenticated, auth.clientId, auth.permissions, auth.isAdmin, loading]);
 
   function showToast(message: string) {
     setToast(message);
@@ -495,6 +502,28 @@ export function FmgSystem() {
 
   function rememberCurrentView() {
     setViewHistory((history) => [...history.slice(-49), { view, editing: editingDocument, companyKey, orderId: linkedWorkOrderId }]);
+  }
+
+  async function openNotificationTarget(target: NotificationTargetView, entityId?: number | null) {
+    if (!canOpenView(target)) return showToast("You do not have access to this area.");
+    if ((target !== "invoice" && target !== "quotation") || !entityId) {
+      chooseView(target);
+      return;
+    }
+    try {
+      // The sender may have created this document since the recipient loaded FMG.
+      const response = await fetch("/api/state", { cache: "no-store" });
+      const result = await response.json() as AppState & { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not load this document.");
+      const document = result.documents.find((item) => item.id === entityId && item.type === target && !item.deletedAt);
+      if (!document) return showToast("This document was deleted or is no longer available to your account.");
+      setState(result);
+      chooseView(target);
+      setEditingDocument(document);
+      setCompanyKey(document.companyKey || "fmg");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not open this document.");
+    }
   }
 
   function goBack() {
@@ -717,7 +746,7 @@ export function FmgSystem() {
           <div className="top-actions">
             <button type="button" className="icon-button" disabled={busy || loading} title="Refresh workspace" aria-label="Refresh workspace" onClick={() => { if (window.confirm("Refresh this screen? Any unsaved changes will be discarded.")) void loadWorkspace(); }}><RefreshCw size={18} /></button>
             <button className="icon-button theme-toggle" onClick={toggleTheme} aria-label="Toggle theme">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
-            <NotificationCenter onNavigate={(target) => chooseView(target)} showToast={showToast} />
+            <NotificationCenter onNavigate={(target, entityId) => void openNotificationTarget(target, entityId)} showToast={showToast} />
             <div className="top-avatar">{initials(auth.displayName || auth.username)}</div>
           </div>
           <button className="desktop-menu-toggle icon-button" onClick={() => setDesktopMenuClosed((closed) => !closed)} aria-label={desktopMenuClosed ? "Open sidebar" : "Close sidebar"} aria-expanded={!desktopMenuClosed} aria-controls="workspace-sidebar"><Menu size={21} /></button>

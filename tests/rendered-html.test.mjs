@@ -420,7 +420,8 @@ test("ships role-targeted in-app and device push notifications", async () => {
     readFile(new URL("drizzle/0018_round_colleen_wing.sql", root), "utf8"),
   ]);
   assert.match(shell, /<NotificationCenter/);
-  assert.match(shell, /new URLSearchParams\(window\.location\.search\)\.get\("view"\)/);
+  assert.match(shell, /new URLSearchParams\(window\.location\.search\)/);
+  assert.match(shell, /query\.get\("view"\)/);
   assert.match(center, /navigator\.serviceWorker\.register\("\/sw\.js"/);
   assert.match(center, /registration\.pushManager\.subscribe/);
   assert.match(center, /Get alerts on this device/);

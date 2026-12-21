@@ -517,7 +517,7 @@ export type RequestsState = {
   pendingCount: number;
 };
 
-export type NotificationTargetView = "standard-tasks" | "client-portal-admin" | "dashboard" | "work-order" | "requests" | "tasks";
+export type NotificationTargetView = "standard-tasks" | "client-portal-admin" | "dashboard" | "work-order" | "requests" | "tasks" | "invoice" | "quotation";
 
 export type SystemNotification = {
   id: number;

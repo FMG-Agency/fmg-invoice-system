@@ -62,7 +62,7 @@ function mapNotification(row: Record<string, unknown>): SystemNotification {
     type: String(row.type ?? "system"),
     title: String(row.title ?? "FMG System"),
     message: String(row.message ?? ""),
-    targetView: target === "standard-tasks" || target === "client-portal-admin" || target === "work-order" || target === "requests" || target === "tasks" ? target : "dashboard",
+    targetView: target === "invoice" || target === "quotation" || target === "standard-tasks" || target === "client-portal-admin" || target === "work-order" || target === "requests" || target === "tasks" ? target : "dashboard",
     entityId: row.entityId === null || row.entityId === undefined ? null : Number(row.entityId),
     read: Boolean(String(row.readAt ?? "")),
     createdAt: String(row.createdAt ?? ""),
@@ -72,9 +72,20 @@ function mapNotification(row: Record<string, unknown>): SystemNotification {
 export async function getNotificationsState(userId: number): Promise<NotificationsState> {
   await ensureNotificationsDatabase();
   const [rows, unread] = await Promise.all([
-    database.prepare(`SELECT id, type, title, message, target_view AS targetView, entity_id AS entityId,
+    database.prepare(`WITH categorized AS (
+        SELECT *, CASE
+          WHEN type GLOB 'document_*' OR type GLOB 'invoice_*' OR type GLOB 'quotation_*' OR target_view IN ('invoice', 'quotation') THEN 'documents'
+          WHEN type GLOB 'task_*' OR type GLOB 'standard_task_*' OR target_view IN ('tasks', 'standard-tasks') THEN 'tasks'
+          WHEN type GLOB 'work_order_*' OR target_view = 'work-order' THEN 'work-orders'
+          WHEN type GLOB 'employee_request_*' OR target_view = 'requests' THEN 'requests'
+          ELSE 'other' END AS category
+        FROM system_notifications WHERE user_id = ?
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY category ORDER BY id DESC) AS category_rank FROM categorized
+      )
+      SELECT id, type, title, message, target_view AS targetView, entity_id AS entityId,
         read_at AS readAt, created_at AS createdAt
-      FROM system_notifications WHERE user_id = ? ORDER BY id DESC LIMIT 60`).bind(userId).all<Record<string, unknown>>(),
+      FROM ranked WHERE category_rank <= 60 ORDER BY id DESC`).bind(userId).all<Record<string, unknown>>(),
     database.prepare("SELECT COUNT(*) AS count FROM system_notifications WHERE user_id = ? AND read_at = ''")
       .bind(userId).first<{ count: number }>(),
   ]);
@@ -134,7 +145,7 @@ async function sendPush(userId: number, notificationId: number, input: Notificat
         id: notificationId,
         title: input.title,
         body: input.message,
-        url: `/?view=${encodeURIComponent(input.targetView)}&notification=${notificationId}`,
+        url: `/?view=${encodeURIComponent(input.targetView)}&notification=${notificationId}${(input.targetView === "invoice" || input.targetView === "quotation") && input.entityId ? `&document=${input.entityId}` : ""}`,
         tag: `${input.type}-${input.entityId ?? notificationId}`,
       }),
       options: { ttl: 60 * 60 * 24, urgency: "high" },

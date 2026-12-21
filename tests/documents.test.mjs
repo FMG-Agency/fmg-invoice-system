@@ -30,6 +30,23 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   state=await call(app.save,{action:'createClient',data:{name:'Fixture client',companyName:'Fixture Brand'}});
   const category=state.categories.find(c=>c.name==='Media Guide');
   const client=state.clients[0];
+  // Only active internal administrators receive document creation alerts.
+  for (const [id,isAdmin,active,clientId] of [[201,1,0,null],[202,0,1,null],[203,1,1,client.id]]) {
+    await app.database.prepare("INSERT INTO auth_users (id,username,role_label,password_hash,password_salt,password_iterations,is_admin,active,client_id) VALUES (?,?,'Fixture','fixture','fixture',1,?,?,?)").bind(id,'notification-fixture-'+id,isAdmin,active,clientId).run();
+  }
+  const documentNotices=async id=>(await app.database.prepare("SELECT user_id,type,title,message,target_view,entity_id FROM system_notifications WHERE type IN ('document_invoice_created','document_quotation_created') AND entity_id=? ORDER BY user_id,id").bind(id).all()).results;
+  async function assertDocumentCreated(document,author) {
+    const notices=await documentNotices(document.id);
+    assert.deepEqual(notices.map(n=>n.user_id),[101,102],'Each active internal administrator, including an admin creator, receives exactly one notice');
+    for (const notice of notices) {
+      assert.equal(notice.type,`document_${document.type}_created`);
+      assert.equal(notice.target_view,document.type);
+      assert.equal(notice.entity_id,document.id);
+      const text=notice.title+' '+notice.message;
+      for(const expected of [document.generatedCode,author,client.companyName||client.name]) assert.ok(text.includes(expected),`Notification must identify ${expected}: ${text}`);
+    }
+    return notices;
+  }
   const data={type:'quotation',companyKey:'fmg',clientId:client.id,categoryId:category.id,date:'2026-09-10',preparedBy:'Finance Department',currency:'EGP',status:'Draft',items:[{id:'item',description:'Fixture',qty:1,unitPrice:10,textAlign:'right',fontSize:12,formatting:{description:{align:'center',marks:[{start:0,end:3,bold:true,fontSize:18}]}},tableFormat:{fontSize:10}}],pdfBase64:Buffer.from('Isolated PDF placeholder').toString('base64')};
   state=await call(app.save,{action:'saveDocument',data});
   const legacy=state.documents[0];
@@ -42,12 +59,22 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal(legacy.items[0].formatting.description.marks[0].bold,true);
   assert.equal(legacy.items[0].formatting.description.marks[0].fontSize,18);
   assert.equal(legacy.items[0].tableFormat.fontSize,10);
+  const quotationNotices=await assertDocumentCreated(legacy,'Original Author');
+  await call(app.save,{action:'saveDocument',data:{...data,id:legacy.id}});
+  assert.deepEqual(await documentNotices(legacy.id),quotationNotices,'Editing a quotation must not send another creation alert');
   for (const fontSize of [0,25,100]) assert.equal((await app.save(request({action:'saveDocument',data:{...data,items:[{...data.items[0],fontSize}]}}))).status,400);
   for(const type of ['quotation','invoice']) {
     const multi=await call(app.save,{action:'saveDocument',data:{...data,type,items:[{id:'b1',description:'Bundle one',kind:'package',catalogId:3,qty:1,unitPrice:100},{id:'b2',description:'Bundle two',kind:'package',catalogId:4,qty:2,unitPrice:200}]}});
     assert.equal(multi.documents[0].items.filter(item=>item.kind==='package').length,2);
     assert.equal(multi.documents[0].total,500);
+    await assertDocumentCreated(multi.documents[0],'Original Author');
   }
+  const beforeEmployeeCreate={...globalThis.documentTestSession};
+  globalThis.documentTestSession={...beforeEmployeeCreate,userId:202,displayName:'Account Manager Author',roleLabel:'Account Manager',isAdmin:false,permissions:['quotations']};
+  const employeeDocument=(await call(app.save,{action:'saveDocument',data})).documents.find(d=>d.createdByUserId===202);
+  assert.ok(employeeDocument);
+  await assertDocumentCreated(employeeDocument,'Account Manager Author');
+  globalThis.documentTestSession=beforeEmployeeCreate;
   // Simulate an old record with no author tracking, preserving its real code.
   await app.database.prepare("UPDATE documents SET created_by_name='', created_by_user_id=NULL WHERE id=?").bind(legacy.id).run();
   const scope={clientId:client.id,bundles:[{id:'bundle',catalogId:3,name:'Fixture package',price:10,inputs:[],outputs:[]}],addons:[],workDate:'2026-09-10',accountNote:'',contentNote:'Creative direction',contentReferences:['https://example.com/reference']};
@@ -101,6 +128,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   // A manual invoice in between must not consume this work order's reserved number.
   state=await call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}});
   const manual=state.documents[0];
+  const manualNotices=await assertDocumentCreated(manual,'Original Author');
   assert.notEqual(Number(manual.generatedCode.match(/(\d+)$/)[1]),order.id);
   globalThis.documentTestSession={...globalThis.documentTestSession,userId:102,displayName:'Approving Manager'};
   assert.equal(order.status,'pending_production');
@@ -116,6 +144,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:true,roleLabel:'Administrator'};
   await call(app.production,{action:'convertInvoice',id:order.id});
   await call(app.production,{action:'convertInvoice',id:order.id});
+  await Promise.all(Array.from({length:3},()=>call(app.production,{action:'convertInvoice',id:order.id})));
   state=await app.state(new Request('https://fixture.test/api/state')).then(r=>r.json());
   const linked=state.documents.find(d=>d.productionWorkOrderId===order.id);
   const clientPart = (client.companyName || client.name).trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT';
@@ -123,6 +152,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal(Number(linked.generatedCode.match(/(\d+)$/)[1]), order.id);
   assert.equal(linked.createdByName,'Approving Manager');
   assert.equal(linked.createdByUserId,102);
+  const linkedNotices=await assertDocumentCreated(linked,'Approving Manager');
   assert.equal(state.documents.find(d=>d.id===legacy.id).generatedCode,legacy.generatedCode);
   assert.equal(state.documents.find(d=>d.id===legacy.id).createdByName,'');
   // Editing as another account must not overwrite the creator or permanent code.
@@ -130,11 +160,13 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   const edited=state.documents.find(d=>d.id===manual.id);
   assert.equal(edited.createdByName,'Original Author');
   assert.equal(edited.generatedCode,manual.generatedCode);
+  assert.deepEqual(await documentNotices(manual.id),manualNotices,'Editing an invoice must not send another creation alert');
   await app.database.prepare("UPDATE documents SET generated_code='Legacy-MG0099' WHERE id=?").bind(linked.id).run();
   await call(app.production,{action:'managerEdit',id:order.id,data:{...scope,callTime:'13:00',options,productionNote:'',operationNote:''}});
   assert.equal((await app.database.prepare('SELECT generated_code AS code FROM documents WHERE id=?').bind(linked.id).first()).code,'Legacy-MG0099');
   const count=await app.database.prepare('SELECT COUNT(*) AS total FROM documents WHERE production_work_order_id=?').bind(order.id).first();
   assert.equal(count.total,1);
+  assert.deepEqual(await documentNotices(linked.id),linkedNotices,'Editing a work order and syncing its invoice must not send another creation alert');
   // Recover the known sender of legacy shared deliveries without closing teammates' work.
   for (const [name,value] of [['assigned_users_json','[]'],['submitted_by_name',''],['submission_method','link'],['submission_notes','']]) {
     await app.database.prepare("ALTER TABLE agency_tasks ADD COLUMN " + name + " TEXT NOT NULL DEFAULT '" + value + "'").run();
@@ -257,6 +289,9 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeConversion+1);
   assert.deepEqual(await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first(),quotationBefore);
   assert.equal(conversionStates.at(-1).documents.find(d=>d.id===legacy.id).convertedInvoiceId,converted.id);
+  const convertedNotices=await assertDocumentCreated(converted,'Original Author');
+  await call(app.save,{action:'convertQuotation',id:legacy.id});
+  assert.deepEqual(await documentNotices(converted.id),convertedNotices,'Repeated or concurrent quotation conversion must not duplicate notices');
   assert.equal((await app.save(request({action:'convertQuotation',id:converted.id}))).status,404);
   const pdfConverted=await app.pdf(request({}),{params:Promise.resolve({id:String(converted.id)})});assert.equal(pdfConverted.status,200);
   globalThis.documentTestSession={...adminSession,isAdmin:false,permissions:['quotations']};

@@ -118,6 +118,60 @@ test('isolated Account Manager owned work order workflow; device ownership and d
   assert.equal(cleared.unreadCount, 0);
   assert.equal((await app.getNotificationsState(101)).notifications.length, 2);
   assert.equal((await db.prepare('SELECT COUNT(*) AS total FROM push_subscriptions').first()).total, 1);
+  await db.prepare("INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (104, 'https://push.invalid/admin', 'fixture', 'fixture')").run();
+  const documentPushes=[];
+  // Capture the mocked payload only; no external push service or real VAPID key is used.
+  process.env.VAPID_PRIVATE_KEY='mock-only';
+  process.env.VAPID_PUBLIC_KEY='mock-only';
+  try {
+    globalThis.fetch=async(endpoint,input)=>{documentPushes.push({endpoint,data:JSON.parse(input.body)});return new Response('',{status:201});};
+    for(const [type,entityId] of [['invoice',901],['quotation',902]]) {
+      await app.notifyUsers([104],{type:`document_${type}_created`,title:`New ${type}`,message:'Fixture created a document',targetView:type,entityId});
+      const stored=(await app.getNotificationsState(104)).notifications.find(n=>n.type===`document_${type}_created`);
+      assert.ok(stored);
+      assert.equal(stored.targetView,type,'Document targets must survive notification mapping');
+      assert.equal(stored.entityId,entityId);
+      const push=documentPushes.at(-1);
+      assert.equal(push.endpoint,'https://push.invalid/admin');
+      const url=new URL(push.data.url,'https://fmg.test');
+      assert.equal(url.origin,'https://fmg.test');
+      assert.equal(url.searchParams.get('view'),type);
+      assert.equal(url.searchParams.get('document'),String(entityId));
+      assert.equal(url.searchParams.get('notification'),String(stored.id));
+    }
+    await app.notifyUsers([104],{type:'task_assigned',title:'Task route',message:'Fixture',targetView:'tasks',entityId:903});
+    const taskUrl=new URL(documentPushes.at(-1).data.url,'https://fmg.test');
+    assert.equal(taskUrl.searchParams.get('view'),'tasks');
+    assert.equal(taskUrl.searchParams.has('document'),false,'Existing non-document push routing stays unchanged');
+    assert.equal(documentPushes.length,3);
+  } finally {
+    globalThis.fetch=originalFetch;
+    delete process.env.VAPID_PRIVATE_KEY;
+    delete process.env.VAPID_PUBLIC_KEY;
+  }
+  // A busy Tasks category must not hide older documents or requests.
+  const notificationGroups=[
+    {name:'documents',count:61,type:'document_invoice_created',view:'invoice'},
+    {name:'requests',count:61,type:'employee_request_assigned',view:'requests'},
+    {name:'work-orders',count:61,type:'work_order_pending_production',view:'work-order'},
+    {name:'other',count:61,type:'client_product_update',view:'client-portal-admin'},
+    {name:'tasks',count:65,type:'task_assigned',view:'tasks'},
+  ];
+  await db.batch(notificationGroups.flatMap(group=>Array.from({length:group.count},(_,index)=>db.prepare(
+    'INSERT INTO system_notifications (user_id,type,title,message,target_view,read_at) VALUES (106,?,?,?,?,?)'
+  ).bind(group.type,`${group.name}-${index}`,'Category limit fixture',group.view,index===group.count-1?'2026-12-21 12:00:00':''))));
+  await db.prepare("INSERT INTO system_notifications (user_id,type,title,message,target_view) VALUES (105,'document_invoice_created','Another user private document','Fixture','invoice')").run();
+  const groupedState=await app.getNotificationsState(106);
+  assert.equal(groupedState.notifications.length,300,'Each of the five categories retains its latest 60 notifications');
+  assert.equal(groupedState.unreadCount,notificationGroups.reduce((sum,group)=>sum+group.count-1,0),'Unread count includes unread items older than the visible category limits');
+  for(const group of notificationGroups) {
+    const actual=groupedState.notifications.filter(notification=>notification.title.startsWith(`${group.name}-`));
+    assert.deepEqual(actual.map(notification=>notification.title),Array.from({length:60},(_,index)=>`${group.name}-${group.count-1-index}`));
+    assert.equal(actual[0].read,true);
+  }
+  assert.ok(groupedState.notifications.every((notification,index,list)=>index===0||list[index-1].id>notification.id),'Combined notifications retain newest-first order');
+  assert.equal(groupedState.notifications.some(notification=>notification.title==='Another user private document'),false);
+  assert.deepEqual((await app.getNotificationsState(105)).notifications.map(notification=>notification.title),['Another user private document']);
   globalThis.fmgTestSession = null;
   assert.equal((await app.notificationAction(request({ action: 'clearAll' }))).status, 401);
 });
@@ -135,4 +189,7 @@ test('service worker displays push and keeps notification navigation on the appl
   handlers.notificationclick({ notification: { close() {}, data: { url: 'https://external.invalid/' } }, waitUntil: p => { pending = p; } });
   await pending;
   assert.equal(opened, 'https://fmg.test/');
+  handlers.notificationclick({ notification: { close() {}, data: { url: '/?view=invoice&notification=42&document=901' } }, waitUntil: p => { pending = p; } });
+  await pending;
+  assert.equal(opened,'https://fmg.test/?view=invoice&notification=42&document=901');
 });

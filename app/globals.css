@@ -222,7 +222,7 @@ input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; -
 .notification-center { position: relative; }
 .notification-button { position: relative; }
 .notification-count { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border: 2px solid var(--surface); border-radius: 99px; display: grid; place-items: center; background: #e22e24; color: #fff; font-size: 8px; font-weight: 900; line-height: 1; }
-.notification-popover { display: flex; flex-direction: column; max-height: calc(100dvh - 110px); position: absolute; z-index: 70; top: 48px; right: 0; width: min(390px, calc(100vw - 24px)); overflow: hidden; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: 0 22px 60px rgba(17,17,17,.2); }
+.notification-popover { display: flex; flex-direction: column; max-height: calc(100dvh - 110px); position: absolute; z-index: 70; top: 48px; right: 0; width: min(440px, calc(100vw - 24px)); overflow: hidden; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: 0 22px 60px rgba(17,17,17,.2); }
 .notification-heading { flex: 0 0 auto; flex-wrap: wrap; min-height: 70px; padding: 14px 15px 13px 17px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .notification-heading > div:first-child { display: flex; flex-direction: column; gap: 3px; }
 .notification-heading span { color: var(--yellow-ink); font-size: 8px; font-weight: 900; letter-spacing: 1.2px; }
@@ -261,6 +261,21 @@ input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; -
 .notification-delete { flex: 0 0 38px; width: 38px; height: 38px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
 .notification-delete:hover { border-color: color-mix(in srgb, var(--danger) 30%, var(--line)); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--danger); }
 .notification-delete:disabled, .notification-clear:disabled { opacity: .5; cursor: wait; }
+.notification-categories { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 12px 12px; }
+.notification-category { position: relative; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 5px; font: inherit; font-size: 10px; font-weight: 750; cursor: pointer; }
+.notification-category > span { overflow-wrap: anywhere; }
+.notification-category b { flex-shrink: 0; min-width: 21px; padding: 3px 4px; border-radius: 6px; background: var(--surface-2); color: var(--ink); font-size: 9px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.notification-category:hover { color: var(--ink); background: var(--surface-2); }
+.notification-category.active { border-color: var(--yellow); background: var(--yellow); color: #171717; }
+.notification-category.active b { background: #17171714; color: #171717; }
+.notification-category-unread { position: absolute; top: 4px; right: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--yellow-ink); }
+.notification-category.active .notification-category-unread { background: #171717; }
+.notification-category:focus-visible { outline: 2px solid var(--yellow-ink); outline-offset: 2px; }
+.notification-results-heading { flex: 0 0 auto; display: flex; justify-content: space-between; gap: 10px; padding: 0 14px 10px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.notification-results-heading strong { color: var(--ink); }
+.notification-item .notification-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 3px; font-size: 10px; }
+.notification-kind { padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink); font-size: 9px; font-weight: 750; line-height: 1.2; }
+.notification-history-note { flex: 0 0 auto; margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 9px; line-height: 1.5; }
 :root[data-theme="dark"] .push-toggle:not(.off) { background: var(--yellow); color: #111; }
 
 .top-avatar { width: 38px; height: 38px; margin-left: 2px; border-radius: 9px; font-size: 11px; }
