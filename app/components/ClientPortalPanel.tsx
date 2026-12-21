@@ -105,7 +105,7 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
   const title = state?.client?.companyName || state?.client?.name || displayName;
   const monthPlans = state?.plans.filter((plan) => plan.month === month && plan.published) ?? [];
 
-  return <div className={styles.portal} data-agency={state?.client?.agencyKey || "fmg"}>
+  return <div className={styles.portal} data-agency={state?.client?.agencyKey || "fmg"} data-auto-reload-blocked={loading ? "true" : undefined}>
     <header className={styles.portalHeader}>
       <div className={styles.portalBrand}><Image src="/fmg-logo-light.png" alt="FMG Agency" width={380} height={130} unoptimized /><span>CLIENT PORTAL</span></div>
       <nav aria-label="Client portal navigation">{rights.invoices&&<button className={tab === "invoices" ? styles.activeTab : ""} onClick={() => setTab("invoices")}><ReceiptText size={17} /> Invoices</button>}{rights.plans&&<button className={tab === "plans" ? styles.activeTab : ""} onClick={() => setTab("plans")}><CalendarDays size={17} /> Monthly plans</button>}{rights.arrivals&&state?.client?.id===ELEVE_CLIENT_ID&&<button className={tab === "arrivals" ? styles.activeTab : ""} onClick={()=>setTab("arrivals")}>New products</button>}</nav>
@@ -238,7 +238,7 @@ function PlanningForm({clientId, year, month, planning, update}: {
       <button className="btn btn-primary" disabled={busy || !planning.designers.length || schedule?.status==="submitted"}>{schedule?.status==="submitted"?"Delivered":schedule?"Update task":"Assign plan task"}</button>
     </form>
     {detailed && <TaskWorkspace month={year+"-"+String(month).padStart(2,"0")} showToast={()=>{}} plan={{...detailed,clientId,year,month,part:part as 1|2,title:monthNames[month-1]+" content plan · Part "+part,close:()=>setDetailed(null),save:update}}/>}
-    {!planning.designers.length && <small>No active designer found. Check the user's role or employee job title.</small>}
+    {!planning.designers.length && <small>No active designer found. Check the user&apos;s role or employee job title.</small>}
   </section>;
 }
 
