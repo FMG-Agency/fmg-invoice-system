@@ -1,11 +1,12 @@
 import { database } from './database';
 import categoryTemplate from '../data/treasury-categories.json';
+import { ensureClientAccountsDatabase } from './client-accounts';
 
 export type TreasuryKind = 'income' | 'expense';
 export type TreasuryCategory = {id:number;kind:TreasuryKind;name:string};
 export type TreasurySubcategory = {id:number;categoryId:number;name:string};
 export type TreasuryMethod = {id:number;name:string};
-export type TreasuryEntry = {id:string;month:string;date:string;kind:TreasuryKind;categoryId:number;categoryName:string;subcategoryId:number|null;subcategoryName:string;methodId:number;methodName:string;amountCents:number;description:string;party:string;reference:string;clientId:number|null;workOrderId:number|null;author:string;createdAt:string;balanceCents:number};
+export type TreasuryEntry = {id:string;month:string;date:string;kind:TreasuryKind;categoryId:number;categoryName:string;subcategoryId:number|null;subcategoryName:string;methodId:number;methodName:string;amountCents:number;description:string;party:string;reference:string;clientId:number|null;workOrderId:number|null;author:string;createdAt:string;balanceCents:number;postToClientAccount?:boolean};
 export type TreasuryState = {month:string;version:number;openingSet:boolean;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;previousMonth:string;previousClosingCents:number|null;entries:TreasuryEntry[];categories:TreasuryCategory[];subcategories:TreasurySubcategory[];methods:TreasuryMethod[];clients:{id:number;name:string}[];orders:{id:number;clientId:number;name:string}[]};
 let ready:Promise<void>|null=null;
 export async function ensureTreasury() {
@@ -13,6 +14,7 @@ export async function ensureTreasury() {
   try { await ready; } catch(e) {ready=null;throw e;}
 }
 async function setupTreasury() {
+  await ensureClientAccountsDatabase();
   await database.batch([
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_months(month TEXT PRIMARY KEY,opening_cents INTEGER NOT NULL DEFAULT 0,opening_set INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 0)`),
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('income','expense')),name TEXT NOT NULL COLLATE NOCASE,UNIQUE(kind,name))`),
@@ -25,6 +27,10 @@ async function setupTreasury() {
     database.prepare(`INSERT OR IGNORE INTO treasury_methods(name) VALUES ('كاش'),('InstaPay'),('تحويل بنكي'),('محفظة إلكترونية')`),
   ]);
   const columns=await database.prepare('PRAGMA table_info(treasury_entries)').all<{name:string}>();
+  if(!columns.results.some(c=>c.name==='ledger_linked')) {
+    try {await database.prepare('ALTER TABLE treasury_entries ADD COLUMN ledger_linked INTEGER NOT NULL DEFAULT 0').run();}
+    catch(e){if(!/duplicate column name/i.test(String(e)))throw e;}
+  }
   if(!columns.results.some(c=>c.name==='subcategory_id')){
     try {await database.prepare('ALTER TABLE treasury_entries ADD COLUMN subcategory_id INTEGER REFERENCES treasury_subcategories(id)').run();}
     catch(e){if(!/duplicate column name/i.test(String(e)))throw e;}
@@ -53,7 +59,7 @@ export async function treasuryState(month:string):Promise<TreasuryState> {
   // One transaction keeps the version, opening and entries from the same snapshot.
   const results=await database.batch([
     database.prepare('SELECT opening_cents AS openingCents,opening_set AS openingSet,version FROM treasury_months WHERE month=?').bind(month),
-    database.prepare(`SELECT e.id,e.month,e.date,e.kind,e.category_id AS categoryId,c.name AS categoryName,e.subcategory_id AS subcategoryId,COALESCE(s.name,'') AS subcategoryName,e.method_id AS methodId,m.name AS methodName,e.amount_cents AS amountCents,e.description,e.party,e.reference,e.client_id AS clientId,e.work_order_id AS workOrderId,e.author,e.created_at AS createdAt FROM treasury_entries e JOIN treasury_categories c ON c.id=e.category_id LEFT JOIN treasury_subcategories s ON s.id=e.subcategory_id AND s.category_id=e.category_id JOIN treasury_methods m ON m.id=e.method_id WHERE e.month=? ORDER BY e.date,e.created_at,e.rowid`).bind(month),
+    database.prepare(`SELECT e.id,e.month,e.date,e.kind,e.category_id AS categoryId,c.name AS categoryName,e.subcategory_id AS subcategoryId,COALESCE(s.name,'') AS subcategoryName,e.method_id AS methodId,m.name AS methodName,e.amount_cents AS amountCents,e.description,e.party,e.reference,e.client_id AS clientId,e.work_order_id AS workOrderId,e.author,e.created_at AS createdAt,e.ledger_linked AS postToClientAccount FROM treasury_entries e JOIN treasury_categories c ON c.id=e.category_id LEFT JOIN treasury_subcategories s ON s.id=e.subcategory_id AND s.category_id=e.category_id JOIN treasury_methods m ON m.id=e.method_id WHERE e.month=? ORDER BY e.date,e.created_at,e.rowid`).bind(month),
     database.prepare(`SELECT opening_cents+COALESCE((SELECT SUM(CASE kind WHEN 'income' THEN amount_cents ELSE -amount_cents END) FROM treasury_entries WHERE month=?),0) AS closing FROM treasury_months WHERE month=? AND opening_set=1`).bind(prior,prior),
     database.prepare('SELECT id,kind,name FROM treasury_categories ORDER BY id'),
     database.prepare('SELECT id,name FROM treasury_methods ORDER BY id'),

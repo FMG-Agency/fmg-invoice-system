@@ -12,7 +12,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   globalThis.documentTestSession = { userId: 101, username: 'fixture', displayName: 'Original Author', roleLabel: 'Administrator', isAdmin: true, permissions: [], clientId: null, employeeId: null };
   await mkdir(new URL('../work/', import.meta.url), { recursive: true });
   const bundle = new URL('../work/document-test.mjs', import.meta.url);
-  await build({ stdin: { contents: `export { GET as retiredAccounts, POST as retiredAccountsPost } from './app/api/client-accounts/route'; export { GET as retiredFinance, POST as retiredFinancePost } from './app/api/client-finance/route'; export { POST as directorySave, GET as directoryGet } from './app/api/production-directory/route'; export { database } from './app/lib/database'; export { POST as production } from './app/api/production/route'; export { GET as state, POST as save } from './app/api/state/route'; export { reserveWorkOrderNumber } from './app/lib/document-metadata'; export {POST as tasks, GET as taskState} from './app/api/tasks/route'; export {GET as pdf} from './app/api/pdf/[id]/route';`, resolveDir: process.cwd() }, outfile: fileURLToPath(bundle), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [{ name: 'isolated-auth-storage', setup(b) {
+  await build({ stdin: { contents: `export { GET as retiredAccounts, POST as retiredAccountsPost } from './app/api/client-accounts/route'; export { GET as retiredFinance, POST as retiredFinancePost } from './app/api/client-finance/route'; export { POST as directorySave, GET as directoryGet } from './app/api/production-directory/route'; export { database } from './app/lib/database'; export { POST as production } from './app/api/production/route'; export { GET as state, POST as save } from './app/api/state/route'; export { reserveWorkOrderNumber } from './app/lib/document-metadata'; export {POST as tasks, GET as taskState} from './app/api/tasks/route'; export {GET as pdf} from './app/api/pdf/[id]/route'; export {ensureClientLedger,getClientLedgerState} from './app/lib/client-ledger';`, resolveDir: process.cwd() }, outfile: fileURLToPath(bundle), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [{ name: 'isolated-auth-storage', setup(b) {
     b.onResolve({ filter: /auth-server$/ }, () => ({ path: 'auth', namespace: 'fixture' }));
     b.onResolve({ filter: /^@vercel\/blob$/ }, () => ({ path: 'blob', namespace: 'fixture' }));
     b.onLoad({ filter: /.*/, namespace: 'fixture' }, ({path}) => ({ contents: path === 'auth' ? `export async function ensureAuthDatabase(){} export async function getSession(){return globalThis.documentTestSession;} export async function requireAuth(){return globalThis.documentTestSession ? null : Response.json({}, {status:401});} export async function requireAnyPermission(){return requireAuth();} export async function requirePermission(){return requireAuth();}` : `export async function get(){globalThis.documentBlobReads=(globalThis.documentBlobReads||0)+1;return null;} export async function put(){return {url:'mock-only'};} export async function del(){}` }));
@@ -279,6 +279,49 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal((await app.save(request({action:'saveDocument',data}))).status,401);
 
   globalThis.documentTestSession=adminSession;
+  // Saving Paid in the editor posts a real receipt, including baseline-excluded invoices.
+  await app.ensureClientLedger();
+  const editorData={...data,type:'invoice',status:'Sent',items:[{id:'paid-editor',description:'Editor settlement fixture',qty:1,unitPrice:733}]};
+  const editorState=await call(app.save,{action:'saveDocument',data:editorData});
+  const editorInvoice=editorState.documents.find(d=>d.total===733);
+  await app.database.prepare("INSERT INTO client_ledger_invoice_exclusions SELECT id,created_at,'Workbook baseline' FROM documents WHERE id=?").bind(editorInvoice.id).run();
+  const financeBalance=async()=>(await app.getClientLedgerState({year:Number(new Date().toISOString().slice(0,4)),month:null,currency:'EGP',clientId:client.id})).accounts.find(a=>a.clientId===client.id).balanceCents;
+  const editorBefore=await financeBalance();
+  for(let i=0;i<3;i++)await call(app.save,{action:'saveDocument',data:{...editorData,id:editorInvoice.id,status:'Paid'}});
+  const editorPayments=await app.database.prepare("SELECT id,amount FROM client_financial_transactions WHERE document_id=? AND type='payment'").bind(editorInvoice.id).all();
+  assert.equal(editorPayments.results.length,1);
+  assert.equal(editorPayments.results[0].amount,733);
+  assert.equal(await financeBalance(),editorBefore-73300,'A newly paid baseline invoice creates one Credit without reintroducing its Debit');
+  // Already-Paid imported history must not generate a second receipt when its text is edited.
+  const historicalData={...editorData,items:[{...editorData.items[0],unitPrice:734}]};
+  const historicalState=await call(app.save,{action:'saveDocument',data:historicalData});
+  const historicalInvoice=historicalState.documents.find(d=>d.total===734);
+  await app.database.prepare("UPDATE documents SET status='Paid' WHERE id=?").bind(historicalInvoice.id).run();
+  await app.database.prepare("INSERT INTO client_ledger_invoice_exclusions SELECT id,created_at,'Workbook baseline' FROM documents WHERE id=?").bind(historicalInvoice.id).run();
+  const historicalBefore=await financeBalance();
+  await call(app.save,{action:'saveDocument',data:{...historicalData,id:historicalInvoice.id,status:'Paid',project:'Text-only correction'}});
+  assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM client_financial_transactions WHERE document_id=?').bind(historicalInvoice.id).first()).n,0);
+  assert.equal(await financeBalance(),historicalBefore);
+  // A new Paid document writes its debit and receipt atomically; subsequent edits are idempotent.
+  const newPaidData={...editorData,status:'Paid',items:[{...editorData.items[0],unitPrice:735}]};
+  const newPaidState=await call(app.save,{action:'saveDocument',data:newPaidData});
+  const newPaidInvoice=newPaidState.documents.find(d=>d.total===735);
+  assert.equal(newPaidInvoice.paid,735);
+  assert.equal(newPaidInvoice.remaining,0);
+  await call(app.save,{action:'saveDocument',data:{...newPaidData,id:newPaidInvoice.id}});
+  assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM client_financial_transactions WHERE document_id=?').bind(newPaidInvoice.id).first()).n,1);
+  // Existing explicit receipts remain intact; only the remaining amount is added.
+  const splitData={...editorData,items:[{...editorData.items[0],unitPrice:736}]};
+  const splitState=await call(app.save,{action:'saveDocument',data:splitData});
+  const splitInvoice=splitState.documents.find(d=>d.total===736);
+  const explicit=await app.database.prepare("INSERT INTO client_financial_transactions(client_id,document_id,type,amount,currency,transaction_date,source_key) VALUES(?,?,'payment',100,'EGP','2026-12-21','editor-explicit-fixture')").bind(client.id,splitInvoice.id).run();
+  await app.database.prepare("UPDATE documents SET status='Partially paid' WHERE id=?").bind(splitInvoice.id).run();
+  await call(app.save,{action:'saveDocument',data:{...splitData,id:splitInvoice.id,status:'Paid'}});
+  assert.equal((await app.database.prepare('SELECT amount FROM client_financial_transactions WHERE id=?').bind(explicit.meta.last_row_id).first()).amount,100);
+  assert.equal((await app.database.prepare('SELECT amount FROM client_financial_transactions WHERE source_key=?').bind(`invoice-payment:${splitInvoice.id}`).first()).amount,636);
+  assert.equal((await app.save(request({action:'saveDocument',data:{...splitData,id:splitInvoice.id,status:'Paid',currency:'USD'}}))).status,400);
+  assert.equal((await app.save(request({action:'saveDocument',data:{...splitData,id:splitInvoice.id,status:'Paid',items:[{...splitData.items[0],unitPrice:700}]}}))).status,400);
+
   const beforeConversion=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
   const quotationBefore=await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first();
   const conversionStates=await Promise.all(Array.from({length:3},()=>call(app.save,{action:'convertQuotation',id:legacy.id})));

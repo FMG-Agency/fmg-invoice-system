@@ -7,11 +7,11 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  await mkdir('work',{recursive:true});
  await build({stdin:{contents:"export * from './app/api/treasury/route';export {database} from './app/lib/database';",resolveDir:process.cwd()},outfile:'work/treasury-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'auth',setup(b){b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export async function getSession(){return globalThis.treasurySession}export async function requirePermission(){const s=globalThis.treasurySession;return !s?Response.json({}, {status:401}):(!s.isAdmin&&!s.permissions.includes('finance'))?Response.json({}, {status:403}):null}`}));}}]});
  const app=await import('../work/treasury-test.mjs');const db=app.database;
- await db.batch([db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT)'),db.prepare("INSERT INTO clients VALUES(1,'Fixture','Fixture'),(2,'Other','Other')"),db.prepare('CREATE TABLE production_work_orders(id INTEGER PRIMARY KEY,client_id INTEGER)'),db.prepare('INSERT INTO production_work_orders VALUES(1,1)')]);
+ await db.batch([db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT)'),db.prepare("INSERT INTO clients VALUES(1,'Fixture','Fixture'),(2,'Other','Other')"),db.prepare('CREATE TABLE documents(id INTEGER PRIMARY KEY)'),db.prepare('CREATE TABLE production_work_orders(id INTEGER PRIMARY KEY,client_id INTEGER)'),db.prepare('INSERT INTO production_work_orders VALUES(1,1)')]);
  const admin={userId:1,username:'admin',displayName:'Admin',isAdmin:true,permissions:[],clientId:null};globalThis.treasurySession=null;
  const get=async(month='2026-12')=>{const r=await app.GET(new Request('http://test/api/treasury?month='+month));return {status:r.status,data:await r.json()};};
  const post=async body=>{const r=await app.POST(new Request('http://test/api/treasury',{method:'POST',body:JSON.stringify({month:'2026-12',...body})}));return {status:r.status,data:await r.json()};};
- assert.equal((await get()).status,401);globalThis.treasurySession={...admin,isAdmin:false,permissions:['clients']};assert.equal((await get()).status,403);globalThis.treasurySession={...admin,clientId:1};assert.equal((await get()).status,403);globalThis.treasurySession=admin;
+ assert.equal((await get()).status,401);assert.equal((await post({action:'opening',version:0,amountCents:0})).status,401);globalThis.treasurySession={...admin,isAdmin:false,permissions:['clients']};assert.equal((await get()).status,403);assert.equal((await post({action:'opening',version:0,amountCents:0})).status,403);globalThis.treasurySession={...admin,clientId:1};assert.equal((await get()).status,403);assert.equal((await post({action:'opening',version:0,amountCents:0})).status,403);globalThis.treasurySession=admin;
  let s=(await get()).data;assert.equal(s.entries.length,0);assert.equal(s.openingSet,false);assert.equal(s.closingCents,0);assert.equal((await get('2026-13')).status,400);
  const income=s.categories.find(c=>c.kind==='income').id,expense=s.categories.find(c=>c.kind==='expense').id,method=s.methods[0].id;
  const incomeSub=s.subcategories.find(c=>c.categoryId===income).id,expenseSub=s.subcategories.find(c=>c.categoryId===expense).id;
@@ -22,8 +22,13 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  assert.equal((await post({...entry,version:s.version,date:'2026-11-30'})).status,400);assert.equal((await post({...entry,version:s.version,date:'2026-12-32'})).status,400);assert.equal((await post({...entry,version:s.version,categoryId:expense})).status,400);assert.equal((await post({...entry,version:s.version,clientId:2})).status,400);
  assert.equal((await post({...entry,version:s.version,subcategoryId:expenseSub})).status,400,'Cannot use another parent’s subcategory');
  assert.equal((await post({...entry,version:s.version,subcategoryId:undefined})).status,400,'Subcategory is required');
+ assert.equal((await post({...entry,version:s.version,postToClientAccount:'yes'})).status,400,'The client-account link must be a boolean');
  const parallel=await Promise.all([post({...entry,version:s.version}),post({...entry,version:s.version})]);assert.deepEqual(parallel.map(r=>r.status).sort(),[200,409]);s=(await get()).data;assert.equal(s.entries.length,1);assert.equal(s.closingCents,110001);
+ const receiptRows=async id=>(await db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=? ORDER BY id').bind('treasury-payment:'+id).all()).results;
+ const firstReceipts=await receiptRows(entry.id);assert.equal(firstReceipts.length,1,'Concurrent submits create exactly one ledger receipt');
+ assert.equal(firstReceipts[0].client_id,1);assert.equal(firstReceipts[0].type,'payment');assert.equal(firstReceipts[0].amount,100.01);assert.equal(firstReceipts[0].currency,'EGP');assert.equal(firstReceipts[0].document_id,null);assert.equal(firstReceipts[0].transaction_date,entry.date);assert.equal(firstReceipts[0].payment_method,s.methods.find(m=>m.id===method).name);assert.equal(firstReceipts[0].reference,entry.reference);assert.equal(firstReceipts[0].notes,entry.description);assert.ok(s.entries[0].postToClientAccount);
  const earlier={...entry,id:crypto.randomUUID(),kind:'expense',categoryId:expense,subcategoryId:expenseSub,date:'2026-12-02',description:'Location',amountCents:25000};s=(await post({...earlier,version:s.version})).data;assert.equal(s.entries[0].id,earlier.id);assert.deepEqual(s.entries.map(e=>e.balanceCents),[75000,85001]);
+ assert.deepEqual(await receiptRows(earlier.id),[],'Client-linked expenses never become client receipts');
  s=(await post({...earlier,editing:true,date:'2026-12-11',amountCents:20000,version:s.version})).data;assert.deepEqual(s.entries.map(e=>e.balanceCents),[110001,90001]);
  s=(await post({action:'delete',id:earlier.id,version:s.version})).data;assert.equal(s.closingCents,110001);
  s=(await post({action:'opening',amountCents:0,version:s.version})).data;assert.equal(s.closingCents,10001);
@@ -50,4 +55,48 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  const before=(await get()).data;assert.equal((await post({action:'opening',version:0,amountCents:999})).status,409);assert.equal((await get()).data.closingCents,before.closingCents);
  const feb=(await post({action:'opening',month:'2028-02',version:0,amountCents:0})).data;
  assert.equal((await post({...entry,id:crypto.randomUUID(),month:'2028-02',date:'2028-02-29',version:feb.version})).status,200);
+
+ // Cash and the client ledger remain one transaction through editing, unlinking and deleting.
+ const linkedMonth='2027-02';
+ let ledgerMonth=(await post({action:'opening',month:linkedMonth,version:0,amountCents:0})).data;
+ const saveLinked=async body=>{const result=await post({month:linkedMonth,version:ledgerMonth.version,...body});assert.equal(result.status,200,JSON.stringify(result.data));ledgerMonth=result.data;return ledgerMonth;};
+ const linked={...entry,id:crypto.randomUUID(),date:'2027-02-10',workOrderId:null};
+ const noClient={...linked,id:crypto.randomUUID(),clientId:null,postToClientAccount:true};
+ await saveLinked(noClient);assert.deepEqual(await receiptRows(noClient.id),[]);assert.equal(Boolean(ledgerMonth.entries.find(e=>e.id===noClient.id).postToClientAccount),false,'Income with no client cannot post a client receipt');
+ await saveLinked({...linked,postToClientAccount:false});assert.deepEqual(await receiptRows(linked.id),[],'Opt-out income stays only in the cashbook');
+ await saveLinked({...linked,editing:true,postToClientAccount:true});
+ const linkedReceiptId=(await receiptRows(linked.id))[0].id;
+ const newMethod=ledgerMonth.methods.find(m=>m.id!==method);
+ const editedLinked={...linked,editing:true,clientId:2,date:'2027-02-18',amountCents:23456,methodId:newMethod.id,description:'Reallocated client receipt',reference:'IP-EDIT'};
+ await saveLinked(editedLinked);
+ const editedReceipts=await receiptRows(linked.id);assert.equal(editedReceipts.length,1);assert.equal(editedReceipts[0].id,linkedReceiptId,'Editing updates the same receipt rather than inserting another');
+ assert.equal(editedReceipts[0].client_id,2);assert.equal(editedReceipts[0].amount,234.56);assert.equal(editedReceipts[0].transaction_date,'2027-02-18');assert.equal(editedReceipts[0].payment_method,newMethod.name);assert.equal(editedReceipts[0].reference,'IP-EDIT');assert.equal(editedReceipts[0].notes,'Reallocated client receipt');
+ const treasuryBeforeStale=JSON.stringify(ledgerMonth);
+ assert.equal((await post({...editedLinked,month:linkedMonth,version:ledgerMonth.version-1,amountCents:99999,postToClientAccount:false})).status,409);
+ assert.equal((await post({action:'delete',id:linked.id,month:linkedMonth,version:ledgerMonth.version-1})).status,409);
+ assert.equal(JSON.stringify((await get(linkedMonth)).data),treasuryBeforeStale,'Stale writes do not alter cash balances or rows');assert.deepEqual(await receiptRows(linked.id),editedReceipts,'Stale writes do not alter the linked receipt');
+ globalThis.treasurySession={...admin,preview:true};assert.equal((await post({...editedLinked,month:linkedMonth,version:ledgerMonth.version,postToClientAccount:false})).status,403);assert.deepEqual(await receiptRows(linked.id),editedReceipts);globalThis.treasurySession=admin;
+ await saveLinked({...editedLinked,postToClientAccount:false});assert.deepEqual(await receiptRows(linked.id),[],'Unchecking the link removes its one credit');
+ await saveLinked({...editedLinked,postToClientAccount:true});assert.equal((await receiptRows(linked.id)).length,1);
+ await saveLinked({...editedLinked,kind:'expense',categoryId:expense,subcategoryId:expenseSub});assert.deepEqual(await receiptRows(linked.id),[],'Changing income into an expense removes the linked credit');
+ await saveLinked({...editedLinked,postToClientAccount:true});assert.equal((await receiptRows(linked.id)).length,1);
+ await saveLinked({...editedLinked,clientId:null});assert.deepEqual(await receiptRows(linked.id),[],'Removing the client removes the linked credit');
+ await saveLinked({...editedLinked,postToClientAccount:true});
+ await db.prepare("INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,payment_method,source_key) VALUES(2,'payment',50,'EGP','2027-02-18','Cash','manual-sentinel')").run();
+ await saveLinked({action:'delete',id:linked.id});assert.deepEqual(await receiptRows(linked.id),[],'Deleting cash receipt removes its matching client credit');assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM client_financial_transactions WHERE source_key='manual-sentinel'").first()).count,1,'Deleting the receipt never removes another payment');
+
+ // Existing pre-integration rows default to unlinked; an ordinary edit cannot post history twice.
+ const historical={...linked,id:crypto.randomUUID(),date:'2027-02-01',description:'Historical cash receipt'};
+ await db.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,description,party,reference,client_id,work_order_id,author) VALUES(?,?,?,?,?,?,?,?,?,'','',?,NULL,'Original author')`).bind(historical.id,linkedMonth,historical.date,historical.kind,historical.categoryId,historical.subcategoryId,historical.methodId,historical.amountCents,historical.description,historical.clientId).run();
+ ledgerMonth=(await get(linkedMonth)).data;assert.equal(Boolean(ledgerMonth.entries.find(e=>e.id===historical.id).postToClientAccount),false);assert.deepEqual(await receiptRows(historical.id),[]);
+ await saveLinked({...historical,editing:true,amountCents:20000});assert.deepEqual(await receiptRows(historical.id),[],'Editing an old cash row preserves its unlinked status');
+ await saveLinked({...historical,editing:true,amountCents:20000,postToClientAccount:true});assert.equal((await receiptRows(historical.id))[0].amount,200,'History posts only after explicit opt-in');
+
+ // Force a downstream ledger error and prove the preceding cash write is rolled back too.
+ const failingId=crypto.randomUUID(),beforeFailure=JSON.stringify(ledgerMonth);
+ await db.prepare("CREATE TRIGGER reject_fixture_receipt BEFORE INSERT ON client_financial_transactions WHEN NEW.reference='FIXTURE-REJECT' BEGIN SELECT RAISE(ABORT,'fixture rejects ledger receipt'); END").run();
+ const originalError=console.error;let failure;
+ try{console.error=()=>{};failure=await post({...linked,id:failingId,month:linkedMonth,version:ledgerMonth.version,reference:'FIXTURE-REJECT'});}finally{console.error=originalError;}
+ assert.equal(failure.status,500);assert.equal(JSON.stringify((await get(linkedMonth)).data),beforeFailure,'A failed ledger insert rolls back the cash entry and month version');assert.deepEqual(await receiptRows(failingId),[]);
+ await db.prepare('DROP TRIGGER reject_fixture_receipt').run();
 });

@@ -1,8 +1,9 @@
 import { database, type DatabaseStatement } from './database';
 import type { AuthSession } from './auth-server';
 import { del } from '@vercel/blob';
+import { reconcileInvoicePaymentStatement } from './invoice-payments';
 
-const kinds: Record<string,string> = {client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
+const kinds: Record<string,string> = {client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
 type Row = Record<string, unknown>;
 type Link = {table:string;column:string;ids:number[];created:Record<string,string>};
 type Snapshot = {row:Row;children:Record<string,Row[]>;links:Link[]};
@@ -18,7 +19,8 @@ export async function ensureTrash(){
     database.prepare(`CREATE TABLE IF NOT EXISTS trash_items (id INTEGER PRIMARY KEY AUTOINCREMENT, source_table TEXT NOT NULL, source_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, snapshot_json TEXT NOT NULL, deleted_by TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, expires_at TEXT NOT NULL DEFAULT (datetime('now','+7 days')))`),
     database.prepare('CREATE INDEX IF NOT EXISTS trash_expiry ON trash_items(expires_at)'),
     database.prepare('CREATE TABLE IF NOT EXISTS trash_blob_cleanup (blob_key TEXT PRIMARY KEY)'),
-    database.prepare('CREATE TABLE IF NOT EXISTS trash_restore_guard (value INTEGER CHECK(value=1))')
+    database.prepare('CREATE TABLE IF NOT EXISTS trash_restore_guard (value INTEGER CHECK(value=1))'),
+    database.prepare('CREATE TABLE IF NOT EXISTS trash_finance_restore_guard (value INTEGER CONSTRAINT trash_finance_restore_changed CHECK(value=1))')
   ]).then(()=>undefined);
   try{await ready;}catch(e){ready=null;throw e;}
 }
@@ -63,6 +65,14 @@ async function importExistingTrash(){
 export async function listTrash(){
   await importExistingTrash();
   return (await database.prepare("SELECT id,kind,title,deleted_by AS deletedBy,deleted_at AS deletedAt,expires_at AS expiresAt FROM trash_items WHERE expires_at>datetime('now') ORDER BY deleted_at DESC,id DESC").all()).results;
+}
+function restoredInvoiceSettlementGuard(documentId:number) {
+  const settled = `(SELECT COALESCE(SUM(CASE WHEN t.type IN ('payment','credit') THEN CAST(ROUND(t.amount*100) AS INTEGER) WHEN t.type='refund' THEN -CAST(ROUND(t.amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions t WHERE t.document_id=d.id)`;
+  return database.prepare(`INSERT INTO trash_finance_restore_guard(value) SELECT CASE WHEN EXISTS(
+    SELECT 1 FROM documents d WHERE d.id=? AND d.type='invoice'
+      AND NOT EXISTS(SELECT 1 FROM client_financial_transactions t WHERE t.document_id=d.id AND (t.client_id<>d.client_id OR t.currency<>d.currency OR t.type='charge'))
+      AND ${settled}>=0 AND ${settled}<=CAST(ROUND(d.total*100) AS INTEGER)
+  ) THEN 1 ELSE 0 END`).bind(documentId);
 }
 export async function restoreTrash(id:number){
   await ensureTrash();
@@ -112,9 +122,20 @@ export async function restoreTrash(id:number){
     if(snapshot.row.type==='invoice' && await exists('reusable_document_serials')) statements.push(database.prepare('DELETE FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(snapshot.row.category_id,serial));
   }
   if(table==='production_work_orders' && await exists('reusable_document_serials')) statements.push(database.prepare("DELETE FROM reusable_document_serials WHERE serial=? AND category_id IN (SELECT id FROM categories WHERE lower(trim(name))='media guide')").bind(item.source_id));
+  if(table==='client_financial_transactions' && snapshot.row.document_id) {
+    const documentId=Number(snapshot.row.document_id);
+    statements.push(restoredInvoiceSettlementGuard(documentId),reconcileInvoicePaymentStatement(documentId));
+  }
+  if(table==='documents' && snapshot.row.type==='invoice' && await exists('client_financial_transactions')) {
+    statements.push(restoredInvoiceSettlementGuard(Number(item.source_id)));
+    // A deleted/reassigned receipt must not leave a restored invoice falsely marked Paid.
+    // Keep the original status when it never had explicit payments (legacy Paid records).
+    if(snapshot.links.some(link=>link.table==='client_financial_transactions'&&link.ids.length>0)) statements.push(reconcileInvoicePaymentStatement(Number(item.source_id)));
+  }
   statements.push(database.prepare("DELETE FROM trash_items WHERE id=? AND expires_at>datetime('now')").bind(id));
   statements.push(database.prepare("DELETE FROM trash_restore_guard"));
-  try{await database.batch(statements);}catch(error){if(/constraint|unique|foreign key/i.test(String(error))) throw new Error('Cannot restore: the original number is already used, or a linked record is missing. Restore the linked record first. Existing data has not been changed.');throw error;}
+  statements.push(database.prepare("DELETE FROM trash_finance_restore_guard"));
+  try{await database.batch(statements);}catch(error){if(/trash_finance_restore_changed/.test(String(error)))throw new Error('Cannot restore: the linked invoice or its payments changed. Check the client, currency, and settled amount first. Existing data has not been changed.');if(/constraint|unique|foreign key/i.test(String(error))) throw new Error('Cannot restore: the original number is already used, or a linked record is missing. Restore the linked record first. Existing data has not been changed.');throw error;}
 }
 const blobColumns:[string,string][]=[['documents','pdf_key'],['employee_requests','attachment_key'],['production_crew_members','photo_key'],['production_locations','photo_key'],['clients','portal_logo_key']];
 export async function purgeExpiredTrash(){

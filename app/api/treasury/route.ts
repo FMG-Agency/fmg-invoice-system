@@ -10,7 +10,7 @@ const cents=z.number().int().min(-100_000_000_000).max(100_000_000_000);
 const base={month:monthSchema,version:z.number().int().nonnegative()};
 const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('opening'),...base,amountCents:cents}),
- z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),subcategoryId:z.number().int().positive('اختر التصنيف الفرعي.').optional(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable()}),
+ z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),subcategoryId:z.number().int().positive('اختر التصنيف الفرعي.').optional(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable(),postToClientAccount:z.boolean().optional()}),
  z.object({action:z.literal('delete'),...base,id:z.string().uuid()}),
  z.object({action:z.literal('category'),month:monthSchema,kind:z.enum(['income','expense']),name:z.string().trim().min(1).max(80)}),
  z.object({action:z.literal('subcategory'),month:monthSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),name:z.string().trim().min(1).max(80)}),
@@ -23,6 +23,8 @@ export async function POST(request:Request) {
  const denied=await access(request);if(denied)return denied;
  const session=(await getSession(request))!;
  if(session.preview)return Response.json({error:'Account view is read-only.'},{status:403});
+ const origin=request.headers.get('origin');
+ if(origin&&origin!==new URL(request.url).origin)return Response.json({error:'Invalid request origin.'},{status:403});
  try {
   const p=schema.parse(await request.json());await ensureTreasury();
   if(p.action==='category')await database.prepare('INSERT OR IGNORE INTO treasury_categories(kind,name) VALUES (?,?)').bind(p.kind,p.name).run();
@@ -50,6 +52,19 @@ export async function POST(request:Request) {
      statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,subcategory_id=?,method_id=?,amount_cents=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
     } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,p.amountCents,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
    }
+   if(p.action==='save') {
+    // New client receipts are posted once; existing historical cashbook entries stay unchanged
+    // unless the user explicitly enables the link. Both sides share this write transaction.
+    if(p.postToClientAccount!==undefined || !p.editing) {
+      const linked=p.kind==='income'&&p.clientId!==null&&(p.postToClientAccount ?? true);
+      statements.push(database.prepare('UPDATE treasury_entries SET ledger_linked=? WHERE id=? AND month=?').bind(linked?1:0,p.id,p.month));
+    } else statements.push(database.prepare("UPDATE treasury_entries SET ledger_linked=0 WHERE id=? AND (kind<>'income' OR client_id IS NULL)").bind(p.id));
+    statements.push(database.prepare(`INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,payment_method,reference,notes,source_key,created_by)
+      SELECT e.client_id,'payment',e.amount_cents/100.0,'EGP',e.date,m.name,e.reference,e.description,?,?
+      FROM treasury_entries e JOIN treasury_methods m ON m.id=e.method_id WHERE e.id=? AND e.ledger_linked=1
+      ON CONFLICT(source_key) WHERE source_key<>'' DO UPDATE SET client_id=excluded.client_id,amount=excluded.amount,transaction_date=excluded.transaction_date,payment_method=excluded.payment_method,reference=excluded.reference,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP`).bind('treasury-payment:'+p.id,session.userId,p.id));
+    statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=? AND NOT EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND ledger_linked=1)').bind('treasury-payment:'+p.id,p.id));
+   } else if(p.action==='delete') statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+p.id));
    statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(p.month),database.prepare('DELETE FROM treasury_guard'));
    await database.batch(statements);
   }

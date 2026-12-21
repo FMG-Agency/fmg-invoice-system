@@ -3,7 +3,7 @@ import { notifyDocumentCreated } from "../../lib/document-notices";
 import { hasOwnQuotationAccess } from "../../lib/permissions";
 import { archiveStatement, trashDelete } from '../../lib/trash';
 import type { DocumentRecord } from "../../types";
-import { invoicePaymentSummary, setPartialInvoicePayment } from "../../lib/invoice-payments";
+import { invoicePaymentDate, invoicePaymentSummary, setPartialInvoicePayment } from "../../lib/invoice-payments";
 import { put } from "@vercel/blob";
 import { z } from "zod";
 import { ensureDocumentMetadata, reserveDocumentNumber, releaseDocumentSerial, releaseQuotationSerial } from "../../lib/document-metadata";
@@ -565,15 +565,20 @@ export async function POST(request: Request) {
     if (payload.action === "saveDocument") {
       const data = payload.data;
       const math = documentMath(data);
+      const requestedPaid = data.type === "invoice" && data.status === "Paid";
+      let settleOnSave = false;
       if(data.id) {
         const paid = await database.prepare(`SELECT d.client_id,d.currency,d.status,
           (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id) AS entries,
           (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id) AS settled
           FROM documents d WHERE d.id=?`).bind(data.id).first();
+        // A newly selected Paid status is a receipt. Editing an already-Paid legacy
+        // invoice must not recreate money already covered by the workbook baseline.
+        settleOnSave = requestedPaid && paid?.status !== "Paid";
         if(paid && Number(paid.entries)>0) {
           if(Number(paid.client_id)!==data.clientId || paid.currency!==data.currency) return Response.json({error:"An invoice with recorded payments must keep its client and currency."},{status:400});
           if(math.total < Number(paid.settled)) return Response.json({error:"The new total is less than the settled amount. Correct the client account payments first."},{status:400});
-          if(paid.status==="Paid" || paid.status==="Partially paid") data.status=math.total===Number(paid.settled)?"Paid":"Partially paid";
+          if(!settleOnSave && (paid.status==="Paid" || paid.status==="Partially paid")) data.status=math.total===Number(paid.settled)?"Paid":"Partially paid";
         }
       } else if(data.status==="Partially paid") return Response.json({error:"Save the invoice, then enter its partial payment from All Data."},{status:400});
       let generatedCode = "";
@@ -601,13 +606,17 @@ export async function POST(request: Request) {
       });
 
       if (data.id) {
-        await database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, category_id = ?, date = ?, valid_until = ?, prepared_by = ?, currency = ?, project = ?, status = ?, items_json = ?, subtotal = ?, discount = ?, tax = ?, total = ?, payment_terms = ?, notes_exclusions = ?, pdf_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-          .bind(data.companyKey, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, data.id).run();
+        const update = database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, category_id = ?, date = ?, valid_until = ?, prepared_by = ?, currency = ?, project = ?, status = ?, items_json = ?, subtotal = ?, discount = ?, tax = ?, total = ?, payment_terms = ?, notes_exclusions = ?, pdf_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+          .bind(data.companyKey, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, data.id);
+        if (settleOnSave) await setPartialInvoicePayment(data.id,0,session.userId,true,{statement:update,total:math.total,clientId:data.clientId,currency:data.currency});
+        else await update.run();
       } else {
-        const inserted = await database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
+        const insert = database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .bind(data.type, data.companyKey, generatedCode, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, session.userId, session.displayName || session.username).run();
-        await notifyDocumentCreated(Number(inserted.meta.last_row_id));
+          .bind(data.type, data.companyKey, generatedCode, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, session.userId, session.displayName || session.username);
+        const results = await database.batch([insert,...(requestedPaid ? [database.prepare(`INSERT INTO client_financial_transactions(client_id,document_id,type,amount,currency,transaction_date,payment_method,source_key,created_by)
+          SELECT client_id,id,'payment',total,currency,?,'Invoice payment','invoice-payment:'||id,? FROM documents WHERE id=last_insert_rowid() AND total>0`).bind(invoicePaymentDate(),session.userId)] : [])]);
+        await notifyDocumentCreated(Number(results[0].lastInsertRowid));
       }
     }
 

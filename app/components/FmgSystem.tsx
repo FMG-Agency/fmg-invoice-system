@@ -73,9 +73,10 @@ import { InvoicePaymentDialog } from "./InvoicePaymentDialog";
 import { DocumentPdfPreview } from "./DocumentPdfPreview";
 import { ReadingSize } from "./ReadingSize";
 import { TreasuryPanel } from "./TreasuryPanel";
+import { ClientLedgerPanel } from "./ClientLedgerPanel";
 import { WorkOrderPanel } from "./WorkOrderPanel";
 
-type View = "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
+type View = "finance-home" | "client-ledger" | "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
 type Mutation = (body: Record<string, unknown>) => Promise<AppState>;
 const companyNames: Record<CompanyKey, string> = { fmg: "FMG Agency", digital_empire: "The Digital Empire" };
 type AuthState = {
@@ -197,6 +198,8 @@ const emptyHrState: HrState = {
 };
 
 const navItems: Array<{ id: View; label: string; eyebrow: string; icon: typeof LayoutDashboard; permission: AccessPermission | "users" }> = [
+  { id: "finance-home", label: "Home", eyebrow: "Client balances & plans", icon: LayoutDashboard, permission: "finance" },
+  { id: "client-ledger", label: "Client Accounts", eyebrow: "Statements & payments", icon: UsersRound, permission: "finance" },
   { id: "treasury", label: "Treasury", eyebrow: "Income & expenses", icon: CircleDollarSign, permission: "finance" },
   { id: "home", label: "Home", eyebrow: "Your workspace", icon: House, permission: "dashboard" },
   { id: "dashboard", label: "Dashboard", eyebrow: "Overview", icon: LayoutDashboard, permission: "dashboard" },
@@ -232,7 +235,7 @@ const navSections: NavSection[] = [
   { id: "standard-tasks", item: "standard-tasks" },
   { id: "production", label: "Production", eyebrow: "Orders, talent & crew", icon: FilePenLine, items: ["work-order", "production-directory"] },
   { id: "documents", label: "Documents", eyebrow: "Create & archive", icon: FileText, items: ["invoice", "quotation", "data"] },
-  { id: "finance", label: "Finance", eyebrow: "Monthly cashbook", icon: CircleDollarSign, items: ["treasury"] },
+  { id: "finance", label: "Finance", eyebrow: "Clients & cashbook", icon: CircleDollarSign, items: ["finance-home", "client-ledger", "treasury"] },
   { id: "clients", label: "Clients", eyebrow: "Directory & experience", icon: UsersRound, items: ["clients", "client-portal-admin"] },
   { id: "services", label: "Services", eyebrow: "Catalog & categories", icon: Sparkles, items: ["media-guide", "categories"] },
   { id: "people", label: "Employees", eyebrow: "Team & payroll", icon: UserRound, items: ["employees", "manual-requests", "attendance", "requests"] },
@@ -249,6 +252,8 @@ function navGroupForView(next: View): NavGroupId | null {
 }
 
 const viewCopy: Record<View, { eyebrow: string; title: string; description: string }> = {
+  "finance-home": { eyebrow: "FINANCE", title: "Finance overview", description: "Client balances, collections, advances, and monthly plans in one place." },
+  "client-ledger": { eyebrow: "FINANCE", title: "Client accounts", description: "Review each client's statement, invoice charges, payments, and running balance." },
   treasury: {eyebrow:"FINANCE",title:"Treasury",description:"Monthly cashbook · opening balance, income, expenses, and closing balance."},
   "manual-requests": {eyebrow:"PEOPLE OPERATIONS",title:"Manual requests",description:"Record assignments, overtime, departure and absence permissions for an employee."},
   trash: {eyebrow:"RECENTLY DELETED",title:"Trash",description:"Recover deleted records within 7 days."},
@@ -760,6 +765,7 @@ export function FmgSystem() {
             {view === "dashboard" && (canOpenView("invoice") || canOpenView("quotation")) && <button className="primary-button" onClick={() => chooseView(canOpenView("invoice") ? "invoice" : "quotation")}><Plus size={17} /> Create document</button>}
           </div>
 
+          {(view === "finance-home" || view === "client-ledger") && <ClientLedgerPanel key={view} initialTab={view === "finance-home" ? "home" : "accounts"} showToast={showToast} onOpenTreasury={() => chooseView("treasury")} onOpenInvoice={canOpenView("invoice") ? (invoiceId) => void openNotificationTarget("invoice", invoiceId) : undefined} />}
           {view === "treasury" && <TreasuryPanel showToast={showToast} />}
           {view === "home" && <HomePage name={auth.displayName || auth.username} role={auth.roleLabel} chooseView={chooseView} canOpenView={canOpenView} />}
           {view === "dashboard" && <Dashboard state={state} hrState={hrState} chooseView={chooseView} canOpenView={canOpenView} />}
