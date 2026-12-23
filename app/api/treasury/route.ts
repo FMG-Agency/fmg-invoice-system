@@ -9,7 +9,7 @@ const dateSchema=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>{const d=ne
 const cents=z.number().int().min(-100_000_000_000).max(100_000_000_000);
 const base={month:monthSchema,version:z.number().int().nonnegative()};
 const schema=z.discriminatedUnion('action',[
- z.object({action:z.literal('opening'),...base,amountCents:cents}),
+ z.object({action:z.literal('opening'),...base,amountCents:cents,balances:z.array(z.object({methodId:z.number().int().positive().nullable(),amountCents:cents})).max(1000).optional()}),
  z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),subcategoryId:z.number().int().positive('اختر التصنيف الفرعي.').optional(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v>0,'أدخل مبلغًا أكبر من صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable(),postToClientAccount:z.boolean().optional()}),
  z.object({action:z.literal('delete'),...base,id:z.string().uuid()}),
  z.object({action:z.literal('category'),month:monthSchema,kind:z.enum(['income','expense']),name:z.string().trim().min(1).max(80)}),
@@ -34,6 +34,18 @@ export async function POST(request:Request) {
   }
   else if(p.action==='method')await database.prepare('INSERT OR IGNORE INTO treasury_methods(name) VALUES (?)').bind(p.name).run();
   else {
+   if(p.action==='opening') {
+    if(p.balances!==undefined) {
+     if(new Set(p.balances.map(balance=>balance.methodId)).size!==p.balances.length)return Response.json({error:'كل طريقة دفع تظهر مرة واحدة فقط في توزيع الرصيد.'},{status:400});
+     const total=p.balances.reduce((sum,balance)=>sum+balance.amountCents,0);
+     if(!Number.isSafeInteger(total)||total!==p.amountCents)return Response.json({error:'مجموع أرصدة طرق الدفع لازم يساوي الرصيد الافتتاحي بالضبط.'},{status:400});
+     const methods=new Set((await database.prepare('SELECT id FROM treasury_methods').all<{id:number}>()).results.map(method=>method.id));
+     if(p.balances.some(balance=>balance.methodId!==null&&!methods.has(balance.methodId)))return Response.json({error:'اختر طرق دفع موجودة في الخزنة.'},{status:400});
+    } else {
+     const existing=await database.prepare('SELECT opening_cents,version,(SELECT COUNT(*) FROM treasury_opening_balances b WHERE b.month=treasury_months.month) AS allocated FROM treasury_months WHERE month=?').bind(p.month).first<{opening_cents:number;version:number;allocated:number}>();
+     if(existing&&existing.version===p.version&&existing.allocated>0&&existing.opening_cents!==p.amountCents)return Response.json({error:'الرصيد موزع بالفعل على طرق الدفع. عدّل التوزيع مع الرصيد حتى لا يتغير بدون قصد.'},{status:400});
+    }
+   }
    if(p.action==='save') {
     if(!p.date.startsWith(p.month+'-'))return Response.json({error:'تاريخ الحركة لازم يكون داخل الشهر المختار.'},{status:400});
     if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first()||!await database.prepare('SELECT id FROM treasury_methods WHERE id=?').bind(p.methodId).first())return Response.json({error:'اختر تصنيفًا وطريقة دفع صحيحين.'},{status:400});
@@ -42,7 +54,17 @@ export async function POST(request:Request) {
     if(p.workOrderId&&!await database.prepare('SELECT id FROM production_work_orders WHERE id=? AND client_id=?').bind(p.workOrderId,p.clientId).first())return Response.json({error:'أمر الشغل لازم يكون تابعًا للعميل المختار.'},{status:400});
    }
    const statements=[database.prepare('INSERT OR IGNORE INTO treasury_months(month) VALUES (?)').bind(p.month),database.prepare(`INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_months WHERE month=? AND version=? ${p.action==='opening'?'':'AND opening_set=1'}) THEN 1 ELSE 0 END`).bind(p.month,p.version)];
-   if(p.action==='opening')statements.push(database.prepare('UPDATE treasury_months SET opening_cents=?,opening_set=1 WHERE month=?').bind(p.amountCents,p.month));
+   if(p.action==='opening'){
+    if(p.balances===undefined)statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM treasury_opening_balances WHERE month=?) OR EXISTS(SELECT 1 FROM treasury_months WHERE month=? AND opening_cents=?) THEN 1 ELSE 0 END').bind(p.month,p.month,p.amountCents));
+    statements.push(database.prepare('UPDATE treasury_months SET opening_cents=?,opening_set=1 WHERE month=?').bind(p.amountCents,p.month));
+    if(p.balances!==undefined){
+     statements.push(database.prepare('DELETE FROM treasury_opening_balances WHERE month=?').bind(p.month));
+     for(const balance of p.balances)if(balance.methodId!==null){
+      statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_methods WHERE id=?) THEN 1 ELSE 0 END').bind(balance.methodId));
+      statements.push(database.prepare('INSERT INTO treasury_opening_balances(month,method_id,amount_cents) VALUES (?,?,?)').bind(p.month,balance.methodId,balance.amountCents));
+     }
+    }
+   }
    else if(p.action==='delete'){
     statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND month=?) THEN 1 ELSE 0 END').bind(p.id,p.month));
     statements.push(database.prepare('DELETE FROM treasury_entries WHERE id=? AND month=?').bind(p.id,p.month));

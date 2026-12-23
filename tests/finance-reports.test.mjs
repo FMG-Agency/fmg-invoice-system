@@ -31,6 +31,32 @@ test('treasury export includes only visible entries, keeps source row number, an
  assert.ok(!report.rows.some(row=>row.description==='Hidden income'));
  assert.equal(report.summary.find(row=>row.label==='إيرادات الحركات الظاهرة').value,0);
  assert.equal(report.rows.at(-1).income,100);assert.equal(report.rows.at(-1).balance,170);
+ assert.equal(report.sections,undefined,'older cached payloads do not invent a payment-method allocation');
+});
+
+test('payment-method balances use the full month even when movements are filtered out',()=>{
+ const first={id:'cash',date:'2026-12-02',kind:'income',amountCents:150000,description:'Visible cash income',balanceCents:1200000,methodId:1,methodName:'Cash'};
+ const hidden={id:'insta',date:'2026-12-03',kind:'income',amountCents:250000,description:'Hidden InstaPay income',balanceCents:1450000,methodId:2,methodName:'InstaPay'};
+ const balances=[
+  {methodId:1,methodName:'Cash',openingCents:600000,incomeCents:150000,expenseCents:20000,closingCents:730000},
+  {methodId:2,methodName:'InstaPay',openingCents:400000,incomeCents:250000,expenseCents:50000,closingCents:600000},
+  {methodId:null,methodName:'غير موزع',openingCents:50000,incomeCents:0,expenseCents:0,closingCents:50000},
+ ];
+ const state={month:'2026-12',openingSet:true,openingCents:1050000,incomeCents:400000,expenseCents:70000,closingCents:1380000,entries:[first,hidden],clients:[],balances};
+ const before=JSON.stringify(state);
+ const report=treasuryReport(state,[first],'December 2026','Cash only');
+ const section=report.sections[0];
+ assert.equal(report.rows.length,3);assert.equal(report.rows[1].description,'Visible cash income');
+ assert.equal(report.summary.find(item=>item.label==='إيرادات الحركات الظاهرة').value,1500);
+ assert.deepEqual(section.rows.map(row=>row.method),['Cash','InstaPay','غير موزع']);
+ assert.deepEqual(section.rows[1],{method:'InstaPay',opening:4000,income:2500,expense:500,closing:6000});
+ for(const key of ['opening','income','expense','closing'])assert.equal(section.rows.reduce((sum,row)=>sum+row[key],0),section.totals[key]);
+ assert.equal(section.totals.closing,13800);
+ assert.match(section.subtitle,/لا تتأثر بالفلاتر/);
+ const empty=treasuryReport(state,[],'December 2026','No matches');
+ assert.deepEqual(empty.sections,report.sections);
+ assert.equal(empty.summary.find(item=>item.label==='إيرادات الحركات الظاهرة').value,0);
+ assert.equal(JSON.stringify(state),before);
 });
 test('plans export marks paused values and does not infer missing months as recorded zero plans',()=>{
  const report=clientPlansReport([account],[{clientId:9,year:2026,month:1,amountCents:10000,status:'confirmed'},{clientId:9,year:2026,month:2,amountCents:90000,status:'paused'}],2026,Array.from({length:12},(_,i)=>String(i+1)));

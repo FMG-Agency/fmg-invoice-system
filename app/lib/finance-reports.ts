@@ -100,6 +100,19 @@ export function treasuryReport(state: TreasuryState, entries: TreasuryEntry[], p
       { label: "مصروفات الحركات الظاهرة", value: sum(entries.filter(entry => entry.kind === "expense"), entry => entry.amountCents), type: "money" },
       { label: "رصيد آخر الشهر كاملًا", value: state.closingCents / 100, type: "money" },
     ],
-    footer: "تم تصدير الحركات الظاهرة فقط وبنفس ترتيبها. الرصيد بعد كل حركة يشمل جميع الحركات السابقة. صف الرصيد الختامي وإجمالياته للشهر كاملًا؛ إجماليات الحركات الظاهرة موضحة منفصلة.",
+    sections: state.balances?.length ? [{
+      title: "أرصدة وسائل الدفع · الشهر كاملًا",
+      subtitle: `${periodLabel} · EGP · تشمل جميع حركات الشهر ولا تتأثر بالفلاتر`,
+      columns: [
+        { key: "method", label: "وسيلة الدفع", width: 1.8 },
+        { key: "opening", label: "الرصيد الافتتاحي", type: "money" },
+        { key: "income", label: "الإيرادات", type: "money" },
+        { key: "expense", label: "المصروفات", type: "money" },
+        { key: "closing", label: "الرصيد الختامي", type: "money" },
+      ],
+      rows: state.balances.map(balance => ({ method: balance.methodName || "غير موزع", opening: balance.openingCents / 100, income: balance.incomeCents / 100, expense: balance.expenseCents / 100, closing: balance.closingCents / 100 })),
+      totals: { method: "إجمالي الخزنة للشهر", opening: state.openingCents / 100, income: state.incomeCents / 100, expense: state.expenseCents / 100, closing: state.closingCents / 100 },
+    }] : undefined,
+    footer: "تم تصدير الحركات الظاهرة فقط وبنفس ترتيبها. الرصيد بعد كل حركة يشمل جميع الحركات السابقة. صف الرصيد الختامي وإجمالياته وأرصدة وسائل الدفع للشهر كاملًا؛ إجماليات الحركات الظاهرة موضحة منفصلة.",
   };
 }

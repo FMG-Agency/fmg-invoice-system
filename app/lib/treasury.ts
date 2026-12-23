@@ -6,8 +6,9 @@ export type TreasuryKind = 'income' | 'expense';
 export type TreasuryCategory = {id:number;kind:TreasuryKind;name:string};
 export type TreasurySubcategory = {id:number;categoryId:number;name:string};
 export type TreasuryMethod = {id:number;name:string};
+export type TreasuryBalance = {methodId:number|null;methodName:string;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number};
 export type TreasuryEntry = {id:string;month:string;date:string;kind:TreasuryKind;categoryId:number;categoryName:string;subcategoryId:number|null;subcategoryName:string;methodId:number;methodName:string;amountCents:number;description:string;party:string;reference:string;clientId:number|null;workOrderId:number|null;author:string;createdAt:string;balanceCents:number;postToClientAccount?:boolean};
-export type TreasuryState = {month:string;version:number;openingSet:boolean;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;previousMonth:string;previousClosingCents:number|null;entries:TreasuryEntry[];categories:TreasuryCategory[];subcategories:TreasurySubcategory[];methods:TreasuryMethod[];clients:{id:number;name:string}[];orders:{id:number;clientId:number;name:string}[]};
+export type TreasuryState = {month:string;version:number;openingSet:boolean;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;balances:TreasuryBalance[];previousMonth:string;previousClosingCents:number|null;previousBalances:TreasuryBalance[]|null;entries:TreasuryEntry[];categories:TreasuryCategory[];subcategories:TreasurySubcategory[];methods:TreasuryMethod[];clients:{id:number;name:string}[];orders:{id:number;clientId:number;name:string}[]};
 let ready:Promise<void>|null=null;
 export async function ensureTreasury() {
   ready ??= setupTreasury();
@@ -21,6 +22,7 @@ async function setupTreasury() {
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_subcategories(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL REFERENCES treasury_categories(id),name TEXT NOT NULL COLLATE NOCASE,UNIQUE(category_id,name))`),
     database.prepare('CREATE TABLE IF NOT EXISTS treasury_migrations(name TEXT PRIMARY KEY)'),
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_methods(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE COLLATE NOCASE)`),
+    database.prepare(`CREATE TABLE IF NOT EXISTS treasury_opening_balances(month TEXT NOT NULL REFERENCES treasury_months(month) ON DELETE CASCADE,method_id INTEGER NOT NULL REFERENCES treasury_methods(id),amount_cents INTEGER NOT NULL,PRIMARY KEY(month,method_id))`),
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_entries(id TEXT PRIMARY KEY,month TEXT NOT NULL REFERENCES treasury_months(month),date TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('income','expense')),category_id INTEGER NOT NULL REFERENCES treasury_categories(id),method_id INTEGER NOT NULL REFERENCES treasury_methods(id),amount_cents INTEGER NOT NULL CHECK(amount_cents>0),description TEXT NOT NULL,party TEXT NOT NULL DEFAULT '',reference TEXT NOT NULL DEFAULT '',client_id INTEGER,work_order_id INTEGER,author TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`),
     database.prepare('CREATE INDEX IF NOT EXISTS treasury_month_date ON treasury_entries(month,date,created_at,id)'),
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_guard(value INTEGER CONSTRAINT treasury_changed CHECK(value=1))`),
@@ -53,6 +55,17 @@ export function calculateTreasury(opening:number,entries:Omit<TreasuryEntry,'bal
   const rows=entries.map(e=>{if(e.kind==='income'){income+=e.amountCents;balance+=e.amountCents;}else{expense+=e.amountCents;balance-=e.amountCents;}return {...e,balanceCents:balance};});
   return {entries:rows,incomeCents:income,expenseCents:expense,closingCents:balance};
 }
+/** Old opening balances stay unallocated until an explicit breakdown is saved. */
+export function calculateTreasuryBalances(opening:number,methods:TreasuryMethod[],allocations:{methodId:number;amountCents:number}[],entries:Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[]):TreasuryBalance[] {
+  const allocated=new Map(allocations.map(row=>[Number(row.methodId),Number(row.amountCents)]));
+  const balances: TreasuryBalance[]=methods.map(method=>({methodId:method.id,methodName:method.name,openingCents:allocated.get(method.id)||0,incomeCents:0,expenseCents:0,closingCents:allocated.get(method.id)||0}));
+  const unallocated:TreasuryBalance={methodId:null,methodName:'غير موزع',openingCents:opening-balances.reduce((sum,row)=>sum+row.openingCents,0),incomeCents:0,expenseCents:0,closingCents:0};
+  const byMethod=new Map(balances.map(row=>[row.methodId,row]));
+  for(const entry of entries){const balance=byMethod.get(Number(entry.methodId)) || unallocated;if(entry.kind==='income')balance.incomeCents+=Number(entry.amountCents);else balance.expenseCents+=Number(entry.amountCents);}
+  balances.push(unallocated);
+  for(const balance of balances)balance.closingCents=balance.openingCents+balance.incomeCents-balance.expenseCents;
+  return balances;
+}
 export async function treasuryState(month:string):Promise<TreasuryState> {
   await ensureTreasury();
   const prior=previousMonth(month);
@@ -60,13 +73,19 @@ export async function treasuryState(month:string):Promise<TreasuryState> {
   const results=await database.batch([
     database.prepare('SELECT opening_cents AS openingCents,opening_set AS openingSet,version FROM treasury_months WHERE month=?').bind(month),
     database.prepare(`SELECT e.id,e.month,e.date,e.kind,e.category_id AS categoryId,c.name AS categoryName,e.subcategory_id AS subcategoryId,COALESCE(s.name,'') AS subcategoryName,e.method_id AS methodId,m.name AS methodName,e.amount_cents AS amountCents,e.description,e.party,e.reference,e.client_id AS clientId,e.work_order_id AS workOrderId,e.author,e.created_at AS createdAt,e.ledger_linked AS postToClientAccount FROM treasury_entries e JOIN treasury_categories c ON c.id=e.category_id LEFT JOIN treasury_subcategories s ON s.id=e.subcategory_id AND s.category_id=e.category_id JOIN treasury_methods m ON m.id=e.method_id WHERE e.month=? ORDER BY e.date,e.created_at,e.rowid`).bind(month),
-    database.prepare(`SELECT opening_cents+COALESCE((SELECT SUM(CASE kind WHEN 'income' THEN amount_cents ELSE -amount_cents END) FROM treasury_entries WHERE month=?),0) AS closing FROM treasury_months WHERE month=? AND opening_set=1`).bind(prior,prior),
+    database.prepare(`SELECT opening_cents AS openingCents FROM treasury_months WHERE month=? AND opening_set=1`).bind(prior),
     database.prepare('SELECT id,kind,name FROM treasury_categories ORDER BY id'),
     database.prepare('SELECT id,name FROM treasury_methods ORDER BY id'),
     database.prepare("SELECT id,COALESCE(NULLIF(company_name,''),name) AS name FROM clients ORDER BY name"),
     database.prepare("SELECT w.id,w.client_id AS clientId,COALESCE(NULLIF(c.company_name,''),c.name) AS name FROM production_work_orders w JOIN clients c ON c.id=w.client_id ORDER BY w.id DESC"),
     database.prepare('SELECT id,category_id AS categoryId,name FROM treasury_subcategories ORDER BY id'),
+    database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(month),
+    database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(prior),
+    database.prepare('SELECT method_id AS methodId,kind,amount_cents AS amountCents FROM treasury_entries WHERE month=?').bind(prior),
   ]);
   const row=results[0].rows[0];const opening=Number(row?.openingCents || 0);
-  return {month,version:Number(row?.version||0),openingSet:Boolean(row?.openingSet),openingCents:opening,...calculateTreasury(opening,results[1].rows as unknown as Omit<TreasuryEntry,'balanceCents'>[]),previousMonth:prior,previousClosingCents:results[2].rows.length?Number(results[2].rows[0].closing):null,categories:results[3].rows as unknown as TreasuryCategory[],subcategories:results[7].rows as unknown as TreasurySubcategory[],methods:results[4].rows as unknown as TreasuryMethod[],clients:results[5].rows as unknown as TreasuryState['clients'],orders:results[6].rows as unknown as TreasuryState['orders']};
+  const methods=results[4].rows as unknown as TreasuryMethod[],entries=results[1].rows as unknown as Omit<TreasuryEntry,'balanceCents'>[];
+  const balances=calculateTreasuryBalances(opening,methods,results[8].rows as unknown as {methodId:number;amountCents:number}[],entries);
+  const previousBalances=results[2].rows.length?calculateTreasuryBalances(Number(results[2].rows[0].openingCents),methods,results[9].rows as unknown as {methodId:number;amountCents:number}[],results[10].rows as unknown as Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[]):null;
+  return {month,version:Number(row?.version||0),openingSet:Boolean(row?.openingSet),openingCents:opening,...calculateTreasury(opening,entries),balances,previousMonth:prior,previousClosingCents:previousBalances?.reduce((sum,balance)=>sum+balance.closingCents,0)??null,previousBalances,categories:results[3].rows as unknown as TreasuryCategory[],subcategories:results[7].rows as unknown as TreasurySubcategory[],methods,clients:results[5].rows as unknown as TreasuryState['clients'],orders:results[6].rows as unknown as TreasuryState['orders']};
 }

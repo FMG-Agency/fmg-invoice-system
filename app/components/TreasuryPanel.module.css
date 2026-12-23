@@ -32,3 +32,49 @@
 .form footer>button { min-width:95px; }
 @media(max-width:600px) { .identity p { font-size:12px; line-height:1.7; } .stats article>strong { font-size:clamp(15px,4.4vw,21px); } .stats article>span { line-height:1.6; } .dialog input,.dialog select { font-size:16px; } .form footer>button { flex:1; } }
 @media(prefers-reduced-motion:reduce) { .workspace button,.dialog button { transition:none; } }
+.methodSection { padding:23px; border:1px solid var(--line); border-radius:18px; background:var(--surface); min-width:0; }
+.methodHeading { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:19px; }
+.methodHeading>div { min-width:0; }
+.methodHeading small { color:var(--muted); font-size:9px; font-weight:800; letter-spacing:1.5px; }
+.methodHeading h3 { margin:6px 0; font-size:21px; line-height:1.4; }
+.methodHeading p { margin:0; max-width:650px; color:var(--muted); font-size:12px; line-height:1.8; }
+.methodHeading>button { flex-shrink:0; font-size:12px; }
+.methodGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr)); gap:13px; }
+.methodCard { min-width:0; padding:18px; border:1px solid var(--line-strong,var(--line)); border-radius:14px; background:linear-gradient(145deg,color-mix(in srgb,var(--yellow) 4%,var(--surface)),var(--surface) 65%); }
+.methodIdentity { display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap; }
+.methodIdentity>span { display:grid; place-items:center; width:34px; height:34px; flex:0 0 34px; color:#171717; background:var(--yellow); border-radius:10px; }
+.methodIdentity h4 { margin:0; font-size:15px; line-height:1.5; overflow-wrap:anywhere; }
+.methodIdentity>small { width:100%; color:var(--muted); font-size:10px; }
+.methodClosing { display:grid; gap:7px; margin:20px 0 18px; }
+.methodClosing>small { color:var(--muted); font-size:11px; }
+.methodClosing>strong { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; min-width:0; font-size:clamp(21px,2vw,28px); line-height:1.35; letter-spacing:-.5px; font-variant-numeric:tabular-nums; }
+.methodClosing strong bdi { overflow-wrap:anywhere; }
+.methodClosing strong span { color:var(--muted); font-size:10px; font-weight:500; letter-spacing:0; }
+.methodClosing em { width:fit-content; font-size:10px; font-style:normal; background:#d4616112; padding:2px 7px; border-radius:5px; }
+.negativeBalance strong,.negativeBalance em { color:#d46161; }
+.methodBreakdown { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:0; padding-top:14px; border-top:1px solid var(--line); }
+.methodBreakdown>div { display:grid; align-content:start; min-width:0; gap:5px; }
+.methodBreakdown dt { display:flex; align-items:center; gap:4px; font-size:10px; color:var(--muted); white-space:nowrap; }
+.methodBreakdown dd { margin:0; font-size:12px; font-weight:650; line-height:1.65; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.unallocatedCard { background:var(--surface-2); border-style:dashed; }
+.unallocatedCard .methodIdentity>span { background:var(--surface); color:var(--muted); border:1px solid var(--line); }
+.methodNotice { margin:15px 0 0; padding:11px 14px; border:1px solid color-mix(in srgb,var(--yellow) 24%,var(--line)); border-radius:9px; background:color-mix(in srgb,var(--yellow) 5%,var(--surface)); color:var(--muted); font-size:12px; line-height:1.8; }
+.openingFields { display:grid; gap:11px; border:0; padding:0; margin:0; min-width:0; }
+.openingFields>label { display:grid; grid-template-columns:minmax(0,1fr) minmax(125px,42%); align-items:center; gap:14px; padding:15px; border:1px solid var(--line); border-radius:12px; background:var(--surface-2); }
+.openingFields label>span { display:grid; gap:4px; min-width:0; }
+.openingFields label strong { font-size:14px; overflow-wrap:anywhere; }
+.openingFields label small { line-height:1.7; font-weight:400; }
+.openingFields input { text-align:right; font-size:16px; font-weight:650; font-variant-numeric:tabular-nums; background:var(--surface); }
+.openingFields input[aria-invalid="true"] { border-color:#d46161; }
+.openingFields .unallocatedField { border-style:dashed; }
+.openingTotal { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:17px; border-radius:12px; background:color-mix(in srgb,var(--yellow) 10%,var(--surface)); border:1px solid color-mix(in srgb,var(--yellow) 30%,var(--line)); }
+.openingTotal>span { font-size:13px; font-weight:700; }
+.openingTotal strong { display:flex; align-items:baseline; gap:7px; font-size:23px; font-variant-numeric:tabular-nums; min-width:0; }
+.openingTotal bdi { overflow-wrap:anywhere; }
+.openingTotal small { color:var(--muted); font-size:10px; font-weight:400; }
+.form p.openingValidation { color:#d46161; font-size:12px; }
+.form button.carry { width:100%; padding:13px 15px; text-align:right; justify-content:flex-start; align-items:flex-start; font-size:12px; }
+.carry svg { margin-top:3px; }
+.carry small { color:var(--muted); font-weight:400; }
+@media(max-width:700px) { .methodHeading { align-items:flex-start; flex-direction:column; gap:12px; } .methodHeading>button { width:100%; } }
+@media(max-width:600px) { .methodSection { padding:17px; border-radius:14px; } .methodHeading h3 { font-size:20px; } .methodGrid { gap:10px; } .methodCard { padding:16px; } .methodClosing { margin:15px 0; } .methodClosing>strong { font-size:26px; } .methodBreakdown dd { font-size:13px; } .openingFields>label { padding:12px; gap:10px; grid-template-columns:minmax(0,1fr) minmax(115px,45%); } .openingFields label strong { font-size:13px; } .openingTotal { padding:14px; } .openingTotal strong { font-size:21px; } }

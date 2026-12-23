@@ -7,6 +7,8 @@ import ExcelJS from 'exceljs';
 await mkdir('work',{recursive:true});
 await build({entryPoints:['app/lib/finance-export.ts'],outfile:'work/finance-export-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
 const {createFinancePdf,createFinanceWorkbook}=await import('../work/finance-export-test.mjs');
+await build({entryPoints:['app/lib/finance-reports.ts'],outfile:'work/finance-export-reports-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
+const {treasuryReport}=await import('../work/finance-export-reports-test.mjs');
 const assets={logo:'data:image/png;base64,'+(await readFile('public/fmg-logo-pdf.png')).toString('base64'),regularFont:(await readFile('public/arial.ttf')).toString('base64'),boldFont:(await readFile('public/arial-bold.ttf')).toString('base64')};
 const report={
  title:'كشف حساب عميل',subtitle:'عميل تجريبي | ديسمبر 2026 | الحركات الظاهرة',filename:'FMG-Fixture',currency:'EGP',landscape:true,
@@ -63,4 +65,32 @@ test('PDF paginates long rows and broad monthly sheets without dropping data',as
  assert.equal(monthly.getNumberOfPages(),1);
  assert.ok(monthly.internal.pageSize.getWidth()>400);
  await writeFile('work/finance-export-monthly-review.pdf',new Uint8Array(monthly.output('arraybuffer')));
+});
+
+test('treasury method balances remain a styled numeric section separate from filtered movements',async()=>{
+ const entry={id:'cash',date:'2026-12-02',kind:'income',amountCents:150000,description:'سداد تصوير منتجات',balanceCents:1200000,methodId:1,methodName:'Cash',reference:'TR-CASH',categoryName:'عملاء',subcategoryName:'تصوير',party:'عميل تجريبي'};
+ const state={month:'2026-12',openingSet:true,openingCents:1050000,incomeCents:400000,expenseCents:70000,closingCents:1380000,entries:[entry],clients:[],balances:[
+  {methodId:1,methodName:'Cash',openingCents:600000,incomeCents:150000,expenseCents:20000,closingCents:730000},
+  {methodId:2,methodName:'InstaPay',openingCents:400000,incomeCents:250000,expenseCents:50000,closingCents:600000},
+  {methodId:null,methodName:'غير موزع',openingCents:50000,incomeCents:0,expenseCents:0,closingCents:50000},
+ ]};
+ const source=treasuryReport(state,[entry],'December 2026','Cash only');
+ const workbook=await createFinanceWorkbook(source,assets);
+ const bytes=await workbook.xlsx.writeBuffer();
+ await writeFile('work/finance-treasury-balances-review.xlsx',bytes);
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(bytes);
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.autoFilter,'A8:J11','filter covers movements only');
+ assert.equal(sheet.views[0].ySplit,8);
+ assert.equal(sheet.getCell('C10').value,'سداد تصوير منتجات');
+ assert.equal(sheet.getCell('A14').value,'أرصدة وسائل الدفع · الشهر كاملًا');
+ assert.equal(sheet.getCell('A17').value,'Cash');assert.equal(sheet.getCell('A18').value,'InstaPay');assert.equal(sheet.getCell('A19').value,'غير موزع');
+ assert.equal(sheet.getCell('C17').value,6000);assert.equal(sheet.getCell('E18').value,2500);assert.equal(sheet.getCell('G18').value,500);assert.equal(sheet.getCell('I18').value,6000);
+ assert.equal(sheet.getCell('I20').value,13800);assert.equal(sheet.getCell('I20').fill.fgColor.argb,'FFF9CE');
+ assert.equal(sheet.getCell('I20').type,ExcelJS.ValueType.Number);assert.match(sheet.getCell('I20').numFmt,/#,##0\.00/);
+ const pdf=await createFinancePdf(source,assets);assert.equal(pdf.getNumberOfPages(),1);
+ await writeFile('work/finance-treasury-balances-review.pdf',new Uint8Array(pdf.output('arraybuffer')));
+ const longSection={...source,sections:[{...source.sections[0],rows:Array.from({length:35},(_,index)=>({...source.sections[0].rows[index%3],method:`METHOD-${index+1}`}))}]};
+ const multiPage=await createFinancePdf(longSection,assets);assert.ok(multiPage.getNumberOfPages()>1);
+ await writeFile('work/finance-treasury-balances-long-review.pdf',new Uint8Array(multiPage.output('arraybuffer')));
 });

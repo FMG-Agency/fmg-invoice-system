@@ -2,13 +2,21 @@ import type ExcelJS from "exceljs";
 
 export type FinanceExportFormat = "pdf" | "xlsx";
 export type FinanceValueType = "text" | "money" | "number" | "date";
-export type FinanceReport = {
+type FinanceTable = {
+  columns: Array<{ key: string; label: string; width?: number; type?: FinanceValueType }>;
+  rows: Array<Record<string, string | number | null | undefined>>;
+};
+export type FinanceReportSection = FinanceTable & {
+  title: string;
+  subtitle?: string;
+  totals?: Record<string, string | number | null | undefined>;
+};
+export type FinanceReport = FinanceTable & {
   title: string;
   subtitle?: string;
   filename: string;
-  columns: Array<{ key: string; label: string; width?: number; type?: FinanceValueType }>;
-  rows: Array<Record<string, string | number | null | undefined>>;
   summary?: Array<{ label: string; value: string | number; type?: "text" | "money" | "number" }>;
+  sections?: FinanceReportSection[];
   footer?: string;
   currency?: string;
   landscape?: boolean;
@@ -22,8 +30,11 @@ const isArabic = (text: string) => /[\u0600-\u06ff]/.test(text);
 const cleanText = (value: unknown) => value == null ? "" : String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
 
 function assertReport(report: FinanceReport) {
-  if (!report.columns.length) throw new Error("لا توجد أعمدة لتصديرها.");
-  if (new Set(report.columns.map(column => column.key)).size !== report.columns.length) throw new Error("أعمدة التقرير غير صالحة.");
+  for (const table of [report, ...report.sections || []]) {
+    if (!table.columns.length) throw new Error("لا توجد أعمدة لتصديرها.");
+    if (new Set(table.columns.map(column => column.key)).size !== table.columns.length) throw new Error("أعمدة التقرير غير صالحة.");
+    if (table.columns.length > report.columns.length) throw new Error("أعمدة القسم أكثر من أعمدة التقرير.");
+  }
 }
 
 function formatValue(value: unknown, type?: FinanceValueType) {
@@ -138,8 +149,50 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
   const lastRow = headerRow + report.rows.length;
   sheet.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: Math.max(headerRow, lastRow), column: count } };
   if (!report.rows.length) { mergeText(headerRow + 1, 1, count, "لا توجد حركات في هذا العرض", 10); sheet.getRow(headerRow + 1).height = 32; }
+  let finalRow = Math.max(headerRow + 1, lastRow);
+  for (const section of report.sections || []) {
+    let rowIndex = finalRow + 3;
+    const title = mergeText(rowIndex, 1, count, section.title, 12, true);
+    title.fill = fill("FFF9CE"); sheet.getRow(rowIndex).height = 30;
+    if (section.subtitle) {
+      const subtitle = mergeText(++rowIndex, 1, count, section.subtitle, 10);
+      subtitle.font = { name: "Arial", size: 10, color: { argb: palette.muted } };
+      sheet.getRow(rowIndex).height = 30;
+    }
+    const spans = section.columns.map((_, index) => ({
+      start: 1 + Math.floor(index * count / section.columns.length),
+      end: Math.floor((index + 1) * count / section.columns.length),
+    }));
+    rowIndex += 1;
+    section.columns.forEach((column, index) => {
+      const { start, end } = spans[index];
+      const cell = mergeText(rowIndex, start, end, column.label, 10, true);
+      cell.fill = fill(palette.dark); cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFF" } };
+      cell.border = { bottom: { style: "medium", color: { argb: palette.yellow } } };
+    });
+    sheet.getRow(rowIndex).height = 30;
+    const records = section.totals ? [...section.rows, section.totals] : section.rows;
+    records.forEach((record, index) => {
+      rowIndex += 1; let maxLines = 1;
+      const total = Boolean(section.totals && index === section.rows.length);
+      section.columns.forEach((column, col) => {
+        const { start, end } = spans[col], value = record[column.key];
+        const cell = mergeText(rowIndex, start, end, "", 10, total);
+        cell.value = excelValue(value, column.type);
+        cell.fill = fill(total ? "FFF9CE" : index % 2 === 0 ? "FFFFFF" : palette.light);
+        cell.alignment = { horizontal: "right", vertical: "middle", wrapText: true, readingOrder: typeof value === "number" || column.type === "date" ? "ltr" : "rtl" };
+        cell.border = { bottom: { style: total ? "thin" : "hair", color: { argb: palette.line } } };
+        cell.numFmt = column.type === "money" ? moneyFormat : column.type === "number" ? numberFormat : column.type === "date" ? "yyyy-mm-dd" : "@";
+        const capacity = Array.from({ length: end - start + 1 }, (_, offset) => Number(sheet.getColumn(start + offset).width)).reduce((sum, width) => sum + width, 0) - 2;
+        maxLines = Math.max(maxLines, ...formatValue(value, column.type).split(/\r?\n/).map(line => Math.ceil(line.length / Math.max(8, capacity))));
+      });
+      sheet.getRow(rowIndex).height = Math.max(27, Math.min(409, maxLines * 15 + 9));
+    });
+    if (!records.length) { mergeText(++rowIndex, 1, count, "لا توجد بيانات لهذا القسم", 10); sheet.getRow(rowIndex).height = 30; }
+    finalRow = rowIndex;
+  }
   if (report.footer) {
-    const footerRow = Math.max(headerRow + 1, lastRow) + 2;
+    const footerRow = finalRow + 2;
     const footer = mergeText(footerRow, 1, count, report.footer, 10);
     footer.font = { name: "Arial", size: 10, color: { argb: palette.muted } };
     sheet.getRow(footerRow).height = 36;
@@ -160,10 +213,16 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
   const pageWidth = doc.internal.pageSize.getWidth(), pageHeight = doc.internal.pageSize.getHeight();
   const margin = 12, contentWidth = pageWidth - margin * 2, bottom = pageHeight - 19;
   const fontSize = 8.5, lineHeight = fontSize * .352778 * 1.35, padding = 2.1;
-  const weights = report.columns.map(column => Math.max(.6, column.width || (column.type === "text" || !column.type ? 1.7 : column.type === "date" ? 1.2 : 1.1)));
-  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-  const widths = weights.map(weight => contentWidth * weight / totalWeight);
-  const rightEdges = widths.map((_, index) => pageWidth - margin - widths.slice(0, index).reduce((sum, width) => sum + width, 0));
+  let currentTable: FinanceTable = report, currentSection: FinanceReportSection | undefined;
+  let widths: number[] = [], rightEdges: number[] = [];
+  function setTable(table: FinanceTable, section?: FinanceReportSection) {
+    currentTable = table; currentSection = section;
+    const weights = table.columns.map(column => Math.max(.6, column.width || (column.type === "text" || !column.type ? 1.7 : column.type === "date" ? 1.2 : 1.1)));
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    widths = weights.map(weight => contentWidth * weight / totalWeight);
+    rightEdges = widths.map((_, index) => pageWidth - margin - widths.slice(0, index).reduce((sum, width) => sum + width, 0));
+  }
+  setTable(report);
   let y = 0;
   function text(value: string, x: number, baseline: number, size = fontSize, bold = false, color = palette.ink, align: "left" | "right" | "center" = "right") {
     doc.setFont("FMGArial", bold ? "bold" : "normal"); doc.setFontSize(size); doc.setTextColor(`#${color}`);
@@ -186,13 +245,53 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
     y = Math.max(34, subtitleY + subtitleLines.length * 4 + 3);
   }
   function tableHeader() {
-    const lines = report.columns.map((column, index) => wrap(column.label, widths[index] - padding * 2, fontSize, true));
+    if (currentSection) {
+      for (const line of wrap(currentSection.title, contentWidth, 11, true)) { text(line, pageWidth - margin, y + 4, 11, true); y += 5; }
+      if (currentSection.subtitle) {
+        for (const line of wrap(currentSection.subtitle, contentWidth, 8)) { text(line, pageWidth - margin, y + 3, 8, false, palette.muted); y += 4; }
+      }
+      y += 3;
+    }
+    const lines = currentTable.columns.map((column, index) => wrap(column.label, widths[index] - padding * 2, fontSize, true));
     const height = Math.max(10, Math.max(...lines.map(value => value.length)) * lineHeight + padding * 2);
     doc.setFillColor(`#${palette.dark}`); doc.rect(margin, y, contentWidth, height, "F");
     lines.forEach((cell, index) => cell.forEach((line, number) => text(line, rightEdges[index] - widths[index] / 2, y + padding + fontSize * .352778 + number * lineHeight, fontSize, true, "FFFFFF", "center")));
     doc.setDrawColor(`#${palette.yellow}`); doc.setLineWidth(.65); doc.line(margin, y + height, pageWidth - margin, y + height); y += height;
   }
   function nextPage(withTable = true) { doc.addPage(); pageHeader(true); if (withTable) tableHeader(); }
+  function rowCells(record: FinanceTable["rows"][number], bold = false) {
+    return currentTable.columns.map((column, col) => wrap(formatValue(record[column.key], column.type), widths[col] - padding * 2, fontSize, bold));
+  }
+  function renderRows(rows: FinanceTable["rows"], totals?: FinanceReportSection["totals"]) {
+    const records = totals ? [...rows, totals] : rows;
+    for (const [index, record] of records.entries()) {
+      const isTotal = Boolean(totals && index === rows.length);
+      const cells = rowCells(record, isTotal);
+      const totalLines = Math.max(1, ...cells.map(lines => lines.length));
+      const fullHeight = Math.max(9, totalLines * lineHeight + padding * 2);
+      if (y + fullHeight > bottom && fullHeight <= bottom - 70) nextPage();
+      let offset = 0;
+      while (offset < totalLines) {
+        const capacity = Math.floor((bottom - y - padding * 2) / lineHeight);
+        if (capacity < 1 || bottom - y < 9) { nextPage(); continue; }
+        const segment = Math.min(totalLines - offset, capacity), height = Math.max(9, segment * lineHeight + padding * 2);
+        doc.setFillColor(isTotal ? "#FFF9CE" : index % 2 === 0 ? "#FFFFFF" : `#${palette.light}`); doc.rect(margin, y, contentWidth, height, "F");
+        doc.setDrawColor(`#${palette.line}`); doc.setLineWidth(.15);
+        cells.forEach((cell, col) => {
+          const right = rightEdges[col], column = currentTable.columns[col];
+          doc.line(right, y, right, y + height);
+          cell.slice(offset, offset + segment).forEach((line, number) => {
+            const centered = column.type === "date";
+            text(line, centered ? right - widths[col] / 2 : right - padding, y + padding + fontSize * .352778 + number * lineHeight, fontSize, isTotal, palette.ink, centered ? "center" : "right");
+          });
+        });
+        doc.line(margin, y, margin, y + height); doc.line(margin, y + height, pageWidth - margin, y + height);
+        y += height; offset += segment;
+        if (offset < totalLines) nextPage();
+      }
+    }
+    if (!records.length) { text("لا توجد حركات في هذا العرض", pageWidth / 2, y + 12, 10, false, palette.muted, "center"); y += 20; }
+  }
   pageHeader();
   if (report.summary?.length) {
     const perLine = Math.min(report.summary.length, wide ? 6 : 3), gap = 3, cardWidth = (contentWidth - gap * (perLine - 1)) / perLine;
@@ -215,32 +314,19 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
   }
   if (y + 20 > bottom) nextPage(false);
   tableHeader();
-  for (const [index, record] of report.rows.entries()) {
-    const cells = report.columns.map((column, col) => wrap(formatValue(record[column.key], column.type), widths[col] - padding * 2));
-    const totalLines = Math.max(1, ...cells.map(lines => lines.length));
-    const fullHeight = Math.max(9, totalLines * lineHeight + padding * 2);
-    if (y + fullHeight > bottom && fullHeight <= bottom - 50) nextPage();
-    let offset = 0;
-    while (offset < totalLines) {
-      const capacity = Math.floor((bottom - y - padding * 2) / lineHeight);
-      if (capacity < 1) { nextPage(); continue; }
-      const segment = Math.min(totalLines - offset, capacity), height = Math.max(9, segment * lineHeight + padding * 2);
-      doc.setFillColor(index % 2 === 0 ? "#FFFFFF" : `#${palette.light}`); doc.rect(margin, y, contentWidth, height, "F");
-      doc.setDrawColor(`#${palette.line}`); doc.setLineWidth(.15);
-      cells.forEach((cell, col) => {
-        const right = rightEdges[col], column = report.columns[col];
-        doc.line(right, y, right, y + height);
-        cell.slice(offset, offset + segment).forEach((line, number) => {
-          const centered = column.type === "date";
-          text(line, centered ? right - widths[col] / 2 : right - padding, y + padding + fontSize * .352778 + number * lineHeight, fontSize, false, palette.ink, centered ? "center" : "right");
-        });
-      });
-      doc.line(margin, y, margin, y + height); doc.line(margin, y + height, pageWidth - margin, y + height);
-      y += height; offset += segment;
-      if (offset < totalLines) nextPage();
-    }
+  renderRows(report.rows);
+  for (const section of report.sections || []) {
+    setTable(section, section);
+    y += 8;
+    const records = section.totals ? [...section.rows, section.totals] : section.rows;
+    const rowsHeight = records.reduce((height, record) => height + Math.max(9, Math.max(...rowCells(record).map(cell => cell.length)) * lineHeight + padding * 2), 0);
+    const titleHeight = wrap(section.title, contentWidth, 11, true).length * 5 + (section.subtitle ? wrap(section.subtitle, contentWidth, 8).length * 4 : 0) + 3;
+    const headerHeight = Math.max(10, Math.max(...section.columns.map((column, index) => wrap(column.label, widths[index] - padding * 2, fontSize, true).length)) * lineHeight + padding * 2);
+    const sectionHeight = titleHeight + headerHeight + (rowsHeight || 20);
+    // Keep a small balance table together; long sections retain their headings on every page.
+    if (y + Math.min(sectionHeight, titleHeight + headerHeight + 9) > bottom || (sectionHeight <= bottom - 40 && y + sectionHeight > bottom)) nextPage(false);
+    tableHeader(); renderRows(section.rows, section.totals);
   }
-  if (!report.rows.length) { text("لا توجد حركات في هذا العرض", pageWidth / 2, y + 12, 10, false, palette.muted, "center"); y += 20; }
   if (report.footer) {
     const lines = wrap(report.footer, contentWidth, 8);
     y += 4;
