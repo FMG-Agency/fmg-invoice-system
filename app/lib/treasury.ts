@@ -26,7 +26,8 @@ async function setupTreasury() {
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_entries(id TEXT PRIMARY KEY,month TEXT NOT NULL REFERENCES treasury_months(month),date TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('income','expense')),category_id INTEGER NOT NULL REFERENCES treasury_categories(id),method_id INTEGER NOT NULL REFERENCES treasury_methods(id),amount_cents INTEGER NOT NULL CHECK(amount_cents>0),description TEXT NOT NULL,party TEXT NOT NULL DEFAULT '',reference TEXT NOT NULL DEFAULT '',client_id INTEGER,work_order_id INTEGER,author TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`),
     database.prepare('CREATE INDEX IF NOT EXISTS treasury_month_date ON treasury_entries(month,date,created_at,id)'),
     database.prepare(`CREATE TABLE IF NOT EXISTS treasury_guard(value INTEGER CONSTRAINT treasury_changed CHECK(value=1))`),
-    database.prepare(`INSERT OR IGNORE INTO treasury_methods(name) VALUES ('كاش'),('InstaPay'),('تحويل بنكي'),('محفظة إلكترونية')`),
+    database.prepare("UPDATE treasury_methods SET name='نقدي' WHERE name='كاش' AND NOT EXISTS(SELECT 1 FROM treasury_methods WHERE name='نقدي')"),
+    database.prepare(`INSERT OR IGNORE INTO treasury_methods(name) VALUES ('نقدي'),('InstaPay'),('تحويل بنكي'),('محفظة إلكترونية')`),
   ]);
   const columns=await database.prepare('PRAGMA table_info(treasury_entries)').all<{name:string}>();
   if(!columns.results.some(c=>c.name==='ledger_linked')) {

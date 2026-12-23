@@ -28,7 +28,7 @@ test('Treasury preserves legacy opening totals and atomically reconciles balance
  assert.ok(state.balances.filter(b=>b.methodId!==null).every(b=>b.openingCents===0));
  assert.equal((await db.prepare('SELECT COUNT(*) n FROM treasury_opening_balances').first()).n,0);
  assert.equal(state.previousBalances,null);
- const cash=state.methods.find(m=>m.name==='كاش').id,insta=state.methods.find(m=>m.name==='InstaPay').id,bank=state.methods.find(m=>m.name==='تحويل بنكي').id;
+ const cash=state.methods.find(m=>m.name==='نقدي').id,insta=state.methods.find(m=>m.name==='InstaPay').id,bank=state.methods.find(m=>m.name==='تحويل بنكي').id;
  const income=state.categories.find(c=>c.kind==='income').id,expense=state.categories.find(c=>c.kind==='expense').id;
  const incoming={action:'save',id:crypto.randomUUID(),editing:false,date:'2026-12-02',kind:'income',categoryId:income,subcategoryId:state.subcategories.find(s=>s.categoryId===income).id,methodId:insta,amountCents:5000,description:'Fixture income',clientId:1,workOrderId:null};
  state=await ok({...incoming,version:state.version});reconciles(state);
