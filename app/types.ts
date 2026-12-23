@@ -78,6 +78,10 @@ export type QuotationCatalogItem = {
 };
 
 export type DocumentRecord = {
+  /** True only when this invoice contributes one debit to the client ledger. */
+  ledgerPosted?: boolean;
+  ledgerExcluded?: boolean;
+  ledgerVersion?: string;
   paid?: number;
   remaining?: number;
   deletedAt?: string;

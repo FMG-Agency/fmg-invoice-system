@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+.invoice-account-note { display: flex; align-items: flex-start; gap: 11px; margin: 18px 22px 0; padding: 15px 16px; border: 1px solid var(--line); border-inline-start: 3px solid var(--yellow); border-radius: 12px; background: var(--surface-2); }
+.invoice-account-note > svg { flex-shrink: 0; color: var(--yellow-ink); margin-top: 2px; }
+.invoice-account-note strong { color: var(--ink); font-size: 12px; }
+.invoice-account-note p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.65; }
+@media (max-width: 600px) { .invoice-account-note { margin: 14px 12px 0; padding: 13px; } }
+
 :root {
   --yellow: #ffdf00;
   --yellow-ink: #9f8600;

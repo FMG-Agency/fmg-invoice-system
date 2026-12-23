@@ -3,12 +3,12 @@ import { notifyDocumentCreated } from "../../lib/document-notices";
 import { hasOwnQuotationAccess } from "../../lib/permissions";
 import { archiveStatement, trashDelete } from '../../lib/trash';
 import type { DocumentRecord } from "../../types";
-import { invoicePaymentDate, invoicePaymentSummary, setPartialInvoicePayment } from "../../lib/invoice-payments";
+import { invoicePaymentSummary } from "../../lib/invoice-payments";
 import { put } from "@vercel/blob";
 import { z } from "zod";
 import { ensureDocumentMetadata, reserveDocumentNumber, releaseDocumentSerial, releaseQuotationSerial } from "../../lib/document-metadata";
 import { database } from "../../lib/database";
-import { ensureClientFinanceDatabase } from "../../lib/client-finance";
+import { ClientLedgerError, ensureClientLedger, invoiceLedgerSql, sendInvoiceToLedger } from "../../lib/client-ledger";
 import { getSession, requireAuth, type AuthSession } from "../../lib/auth-server";
 import { canAccess, isOperationManager, type AccessPermission } from "../../lib/permissions";
 
@@ -129,6 +129,7 @@ const actionPayload = z.discriminatedUnion("action", [
   z.object({ action: z.literal("deleteCategory"), id: z.number().int().positive() }),
   z.object({ action: z.literal("convertQuotation"), id: z.number().int().positive() }),
   z.object({ action: z.literal("saveDocument"), data: documentPayload }),
+  z.object({ action: z.literal("sendInvoiceToLedger"), id: z.number().int().positive(), version: z.string().min(1).max(10000), confirmExcluded: z.boolean().default(false) }),
   z.object({ action: z.literal("setDocumentStatus"), id: z.number().int().positive(), status: z.string().trim().min(1).max(40), paidAmount: z.number().finite().positive().optional() }),
   z.object({ action: z.literal("deleteDocument"), id: z.number().int().positive() }),
   z.object({ action: z.literal("updateSettings"), data: settingsPayload }),
@@ -288,10 +289,12 @@ async function ensureDatabase() {
     VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, 1, ?)`).bind(
       item.id, item.kind, item.name, item.price, JSON.stringify(item.services), JSON.stringify(item.services), item.appliesTo, item.bundleTotal, item.sortOrder,
     )));
-  await ensureClientFinanceDatabase();
+  await ensureClientLedger();
 }
 
 function responseError(error: unknown) {
+  if (error instanceof ClientLedgerError) return Response.json({error:error.message},{status:error.status});
+  if (/client_ledger_changed/.test(String(error))) return Response.json({error:"The invoice or its payments changed. Refresh and try again."},{status:409});
   const message = error instanceof z.ZodError
     ? error.issues[0]?.message ?? "Invalid data"
     : error instanceof Error
@@ -317,6 +320,7 @@ async function getState() {
     database.prepare(`SELECT d.id, d.type, d.company_key AS companyKey, d.generated_code AS generatedCode, d.client_id AS clientId,
       d.category_id AS categoryId, d.date, d.valid_until AS validUntil, d.prepared_by AS preparedBy,
       d.currency, d.project, d.status, d.items_json AS itemsJson, d.subtotal, d.discount, d.tax,
+      ${invoiceLedgerSql().posted} AS ledgerPosted,${invoiceLedgerSql().excluded} AS ledgerExcluded,${invoiceLedgerSql().version} AS ledgerVersion,
       (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='payment') AS paid,
       (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='credit') AS credited,
       (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='refund') AS refunded,
@@ -349,6 +353,8 @@ async function getState() {
       discount: numberValue(row.discount),
       tax: numberValue(row.tax),
       total: numberValue(row.total),
+      ledgerPosted: Boolean(row.ledgerPosted),
+      ledgerExcluded: Boolean(row.ledgerExcluded),
       ...invoicePaymentSummary(numberValue(row.total),String(row.status),numberValue(row.paid),numberValue(row.credited),numberValue(row.refunded)),
     };
   });
@@ -461,6 +467,9 @@ export async function POST(request: Request) {
     const session = await getSession(request);
     if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
     if (session.clientId !== null) return accessDenied();
+    if (session.preview) return Response.json({error:"Account view is read-only."},{status:403});
+    const origin=request.headers.get("origin");
+    if (origin && origin!==new URL(request.url).origin) return Response.json({error:"Invalid request origin."},{status:403});
     await ensureDatabase();
     const payload = actionPayload.parse(await request.json());
     const allowed = (permission: AccessPermission) => canAccess(session.permissions, permission, session.isAdmin);
@@ -471,7 +480,7 @@ export async function POST(request: Request) {
         ? "categories"
         : payload.action === "createQuotationCatalogItem" || payload.action === "updateQuotationCatalogItem"
           ? "quotations"
-        : payload.action === "convertQuotation" ? "invoices"
+        : payload.action === "convertQuotation" || payload.action === "sendInvoiceToLedger" ? "invoices"
         : payload.action === "saveDocument"
           ? payload.data.type === "invoice" ? "invoices" : "quotations"
           : payload.action === "setDocumentStatus" || payload.action === "deleteDocument"
@@ -495,6 +504,10 @@ export async function POST(request: Request) {
       const operationManagerInvoiceAccess = requiredPermission === "invoices" && isOperationManager(session.roleLabel) && allowed("invoices");
       if (!allowed("all_data") && !operationManagerInvoiceAccess) return accessDenied();
     } else if (!allowed(requiredPermission)) return accessDenied();
+
+    if (payload.action === "sendInvoiceToLedger") {
+      await sendInvoiceToLedger(payload.id,payload.version,payload.confirmExcluded);
+    }
 
     if (payload.action === "convertQuotation") {
       if (!allowed("quotations") && !allowed("all_data")) return accessDenied();
@@ -565,22 +578,24 @@ export async function POST(request: Request) {
     if (payload.action === "saveDocument") {
       const data = payload.data;
       const math = documentMath(data);
-      const requestedPaid = data.type === "invoice" && data.status === "Paid";
-      let settleOnSave = false;
-      if(data.id) {
-        const paid = await database.prepare(`SELECT d.client_id,d.currency,d.status,
+      let savedInvoice: Record<string,unknown> | null = null;
+      if(data.type === "invoice" && data.id) {
+        const paid = savedInvoice = await database.prepare(`SELECT d.client_id,d.currency,d.status,d.created_at,d.total,d.items_json,
+          ${invoiceLedgerSql().posted} AS ledgerPosted,${invoiceLedgerSql().version} AS ledgerVersion,
           (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id) AS entries,
           (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id) AS settled
           FROM documents d WHERE d.id=?`).bind(data.id).first();
-        // A newly selected Paid status is a receipt. Editing an already-Paid legacy
-        // invoice must not recreate money already covered by the workbook baseline.
-        settleOnSave = requestedPaid && paid?.status !== "Paid";
+        if (!paid) return Response.json({error:"Invoice not found."},{status:404});
+        // Status is server-owned: saving never posts an invoice or manufactures a receipt.
+        data.status=String(paid.status);
+        if (paid.ledgerPosted && math.total<=0 && math.total!==Number(paid.total)) return Response.json({error:"A posted invoice must retain a positive debit. Record credits or adjustments from Client Accounts."},{status:400});
+        if (paid.status==="Paid" && Number(paid.entries)===0 && (math.total!==Number(paid.total) || Number(paid.client_id)!==data.clientId || paid.currency!==data.currency)) return Response.json({error:"This historical invoice has an inferred payment. Record its actual settlement in Client Accounts before changing its amount, client, or currency."},{status:400});
+        if ((paid.ledgerPosted || Number(paid.entries)>0) && (Number(paid.client_id)!==data.clientId || paid.currency!==data.currency)) return Response.json({error:"An invoice sent to an account or with recorded payments must keep its client and currency."},{status:400});
         if(paid && Number(paid.entries)>0) {
-          if(Number(paid.client_id)!==data.clientId || paid.currency!==data.currency) return Response.json({error:"An invoice with recorded payments must keep its client and currency."},{status:400});
           if(math.total < Number(paid.settled)) return Response.json({error:"The new total is less than the settled amount. Correct the client account payments first."},{status:400});
-          if(!settleOnSave && (paid.status==="Paid" || paid.status==="Partially paid")) data.status=math.total===Number(paid.settled)?"Paid":"Partially paid";
+          if(paid.status==="Paid" || paid.status==="Partially paid") data.status=math.total===Number(paid.settled)?"Paid":"Partially paid";
         }
-      } else if(data.status==="Partially paid") return Response.json({error:"Save the invoice, then enter its partial payment from All Data."},{status:400});
+      } else if(data.type === "invoice") data.status="Draft";
       let generatedCode = "";
       let pdfKey = "";
 
@@ -588,7 +603,8 @@ export async function POST(request: Request) {
         const existing = await database.prepare("SELECT generated_code AS generatedCode, pdf_key AS pdfKey FROM documents WHERE id = ?").bind(data.id).first<{ generatedCode: string; pdfKey: string }>();
         if (!existing) throw new Error("Document not found.");
         generatedCode = existing.generatedCode;
-        pdfKey = existing.pdfKey || `documents/${data.type}/${crypto.randomUUID()}/${generatedCode}.pdf`;
+        // Keep the currently saved PDF intact until the guarded database update succeeds.
+        pdfKey = `documents/${data.type}/${crypto.randomUUID()}/${generatedCode}.pdf`;
       } else {
         const category = await reserveDocumentNumber(data.categoryId, data.type);
         const client = await database.prepare("SELECT name, company_name AS companyName FROM clients WHERE id = ?").bind(data.clientId).first<{ name: string; companyName: string }>();
@@ -608,24 +624,30 @@ export async function POST(request: Request) {
       if (data.id) {
         const update = database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, category_id = ?, date = ?, valid_until = ?, prepared_by = ?, currency = ?, project = ?, status = ?, items_json = ?, subtotal = ?, discount = ?, tax = ?, total = ?, payment_terms = ?, notes_exclusions = ?, pdf_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
           .bind(data.companyKey, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, data.id);
-        if (settleOnSave) await setPartialInvoicePayment(data.id,0,session.userId,true,{statement:update,total:math.total,clientId:data.clientId,currency:data.currency});
-        else await update.run();
+        if (savedInvoice) {
+          // Blob upload can overlap a send or payment; reject stale edits atomically.
+          await database.batch([
+            database.prepare(`INSERT INTO client_ledger_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents d WHERE d.id=? AND d.created_at=? AND d.status=? AND d.client_id=? AND d.currency=? AND ${invoiceLedgerSql().posted}=? AND ${invoiceLedgerSql().version}=? AND d.items_json=? AND
+              (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id)=? AND
+              (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id)=?) THEN 1 ELSE 0 END`)
+              .bind(data.id,savedInvoice.created_at,savedInvoice.status,savedInvoice.client_id,savedInvoice.currency,savedInvoice.ledgerPosted,savedInvoice.ledgerVersion,savedInvoice.items_json,savedInvoice.entries,savedInvoice.settled),
+            update,database.prepare('DELETE FROM client_ledger_guard'),
+          ]);
+        } else await update.run();
       } else {
         const insert = database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .bind(data.type, data.companyKey, generatedCode, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, session.userId, session.displayName || session.username);
-        const results = await database.batch([insert,...(requestedPaid ? [database.prepare(`INSERT INTO client_financial_transactions(client_id,document_id,type,amount,currency,transaction_date,payment_method,source_key,created_by)
-          SELECT client_id,id,'payment',total,currency,?,'Invoice payment','invoice-payment:'||id,? FROM documents WHERE id=last_insert_rowid() AND total>0`).bind(invoicePaymentDate(),session.userId)] : [])]);
+        const results = await database.batch([insert]);
         await notifyDocumentCreated(Number(results[0].lastInsertRowid));
       }
     }
 
     if (payload.action === "setDocumentStatus") {
       const invoice = await database.prepare("SELECT type FROM documents WHERE id=?").bind(payload.id).first();
-      if(payload.status === "Partially paid" || (payload.status === "Paid" && invoice?.type === "invoice")) {
-        if(payload.status === "Partially paid" && payload.paidAmount===undefined)return Response.json({error:"Enter the total amount paid."},{status:400});
-        try {await setPartialInvoicePayment(payload.id,payload.paidAmount || 0,session.userId,payload.status === "Paid");} catch(error){return Response.json({error:error instanceof Error?error.message:"Could not save payment."},{status:400});}
-      } else await database.prepare("UPDATE documents SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(payload.status, payload.id).run();
+      if(invoice?.type === "invoice") return Response.json({error:"Use Send To to post the invoice. Record payments from Treasury or Client Accounts."},{status:400});
+      if(!["Draft","Sent","Approved","Paid","Rejected"].includes(payload.status)) return Response.json({error:"Choose a valid quotation status."},{status:400});
+      await database.prepare("UPDATE documents SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(payload.status, payload.id).run();
     }
 
     if (payload.action === "deleteDocument") {

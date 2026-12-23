@@ -43,6 +43,12 @@ const n = (value: unknown) => Number(value ?? 0);
 const s = (value: unknown) => String(value ?? '');
 const toCents = (value: unknown) => Math.round(n(value) * 100);
 const activeInvoice = (value: unknown) => ['Sent', 'Approved', 'Paid', 'Partially paid'].includes(s(value));
+export function invoiceLedgerSql(alias = 'd') {
+  const excluded = `EXISTS(SELECT 1 FROM client_ledger_invoice_exclusions e WHERE e.document_id=${alias}.id AND e.document_created_at=${alias}.created_at)`;
+  const posted = `(${alias}.type='invoice' AND ${alias}.status IN ('Sent','Approved','Paid','Partially paid') AND NOT ${excluded})`;
+  const version = `json_object('id',${alias}.id,'createdAt',${alias}.created_at,'code',${alias}.generated_code,'clientId',${alias}.client_id,'currency',${alias}.currency,'date',${alias}.date,'total',${alias}.total,'updatedAt',${alias}.updated_at,'status',${alias}.status,'excluded',${excluded})`;
+  return { excluded, posted, version };
+}
 const transactionVersion = (alias = '') => {
   const p = alias ? `${alias}.` : '';
   return `json_object('id',${p}id,'client_id',${p}client_id,'document_id',${p}document_id,'type',${p}type,'amount',${p}amount,'currency',${p}currency,'date',${p}transaction_date,'method',${p}payment_method,'reference',${p}reference,'notes',${p}notes,'source_key',${p}source_key,'description',${p}ledger_description,'category',${p}ledger_category,'created_at',${p}created_at,'updated_at',${p}updated_at)`;
@@ -170,6 +176,35 @@ async function runGuarded(statements: DatabaseStatement[]) {
     if (/client_ledger_changed/.test(String(error))) throw new ClientLedgerError('This account changed while you were editing. Refresh it and try again.', 409);
     throw error;
   }
+}
+
+const sendVersion = z.object({id,createdAt:z.string(),code:z.string(),clientId:id,currency:z.string(),date:z.string(),total:z.number().finite(),updatedAt:z.string(),status:z.string(),excluded:z.number().int().min(0).max(1)});
+/** Invoices are a single derived debit, never a second manual charge. */
+export async function sendInvoiceToLedger(documentId: number, version: string, confirmExcluded = false) {
+  await ensureClientLedger();
+  let expected: z.infer<typeof sendVersion>;
+  try { expected = sendVersion.parse(JSON.parse(version)); }
+  catch { throw new ClientLedgerError('Refresh the invoice before sending it to the client account.',409); }
+  if (expected.id !== documentId) throw new ClientLedgerError('The invoice changed. Refresh and try again.',409);
+  const sql=invoiceLedgerSql();
+  const invoice=await database.prepare(`SELECT d.*,${sql.excluded} AS excluded,${sql.posted} AS posted,${sql.version} AS ledger_version FROM documents d WHERE d.id=?`).bind(documentId).first<Row>();
+  if (!invoice) throw new ClientLedgerError('Invoice not found.',404);
+  if (invoice.type !== 'invoice') throw new ClientLedgerError('Only invoices can be sent to the client account.');
+  const current=sendVersion.parse(JSON.parse(s(invoice.ledger_version)));
+  const identityMatches=['id','createdAt','code','clientId','currency','date','total'].every(key=>current[key as keyof typeof current]===expected[key as keyof typeof expected]);
+  if (!identityMatches) throw new ClientLedgerError('The invoice amount, client, or date changed. Refresh it before sending.',409);
+  // A replay may have the pre-send status/version; it must still describe the same debit.
+  if (invoice.posted) return;
+  if (s(invoice.ledger_version) !== version) throw new ClientLedgerError('The invoice changed. Refresh it before sending.',409);
+  if (invoice.excluded && !confirmExcluded) throw new ClientLedgerError('This invoice is excluded from the imported opening balances. Confirm that it is not already included before sending it.',409);
+  if (!Number.isFinite(n(invoice.total)) || n(invoice.total)<=0) throw new ClientLedgerError('The invoice total must be greater than zero.');
+  if (!/^[A-Z]{3}$/.test(s(invoice.currency)) || !/^\d{4}-\d{2}-\d{2}$/.test(s(invoice.date)) || Number.isNaN(Date.parse(s(invoice.date)+'T12:00:00Z')) || new Date(s(invoice.date)+'T12:00:00Z').toISOString().slice(0,10)!==invoice.date) throw new ClientLedgerError('Save a valid invoice date and currency before sending.');
+  if (!await database.prepare('SELECT id FROM clients WHERE id=?').bind(invoice.client_id).first()) throw new ClientLedgerError('Client not found.',404);
+  await runGuarded([
+    guard(`EXISTS(SELECT 1 FROM documents d JOIN clients c ON c.id=d.client_id WHERE d.id=? AND d.type='invoice' AND d.created_at=? AND d.generated_code=? AND d.client_id=? AND d.currency=? AND d.date=? AND d.total=? AND (${sql.version}=? OR ${sql.posted}))`,documentId,expected.createdAt,expected.code,expected.clientId,expected.currency,expected.date,expected.total,version),
+    database.prepare("DELETE FROM client_ledger_invoice_exclusions WHERE document_id=? AND document_created_at=?").bind(documentId,expected.createdAt),
+    database.prepare("UPDATE documents SET status=CASE WHEN status IN ('Paid','Partially paid') THEN status ELSE 'Sent' END,updated_at=CASE WHEN status IN ('Sent','Approved','Paid','Partially paid') THEN updated_at ELSE CURRENT_TIMESTAMP END WHERE id=? AND type='invoice'").bind(documentId),
+  ]);
 }
 const settledSql = `(SELECT COALESCE(SUM(CASE WHEN type IN ('payment','credit') THEN CAST(ROUND(amount*100) AS INTEGER) WHEN type='refund' THEN -CAST(ROUND(amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=documents.id)`;
 function validSettlement(documentId: number) {

@@ -37,7 +37,7 @@
 .workspace select, .dialog select { cursor: pointer; padding-inline-end: 28px; }
 .workspace button.primary, .dialog button.primary { background: var(--yellow); border-color: var(--yellow); color: #111; }
 .workspace button.primary:hover, .dialog button.primary:hover { filter: brightness(.95); }
-.hero { display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+.hero { display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding:24px; border:1px solid var(--line); border-radius:18px; background:linear-gradient(115deg,color-mix(in srgb,var(--yellow) 5%,var(--surface)),var(--surface) 62%); }
 .identity { display: flex; align-items: center; gap: 15px; min-width: 0; }
 .heroIcon { display: grid; place-items: center; width: 60px; height: 60px; border-radius: 18px; background: var(--yellow); color: #111; flex-shrink: 0; }
 .identity > div > small { display: block; font-size: 10px; font-weight: 800; letter-spacing: 2px; margin-bottom: 5px; }
@@ -47,10 +47,10 @@
 .period select { min-width: 90px; background: var(--surface-2); }
 .period > button { height: 42px; width: 42px; padding: 0; }
 .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
-.stats > article { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; padding: 19px 17px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.stats > article { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; padding: 19px 17px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow:0 3px 14px #00000006; }
 .stats > article > span:first-child { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .stats > article > small { display: block; }
-.stats .amount { font-size: clamp(17px, 1.5vw, 23px); letter-spacing: -.4px; }
+.stats .amount { font-size: clamp(17px, 1.5vw, 23px); letter-spacing: -.4px; flex-wrap:wrap; max-width:100%; }
 .stats article.balanceStat { background: color-mix(in srgb, var(--yellow) 10%, var(--surface)); border-color: color-mix(in srgb, var(--yellow) 32%, var(--line)); }
 .accountStats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .amount { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; direction: ltr; }
@@ -84,6 +84,10 @@
 .tableScroll th { font-size: 11px; font-weight: 700; }
 .tableScroll thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); border-bottom-color: var(--line-strong, var(--line)); white-space: nowrap; }
 .tableScroll tbody tr:hover td { background: color-mix(in srgb, var(--surface-2) 65%, transparent); }
+.accountTable tbody tr:nth-child(even) td, .statementTable tbody tr:nth-child(even):not(.openingRow) td { background:color-mix(in srgb,var(--surface-2) 28%,var(--surface)); }
+.accountTable tbody tr:hover td, .statementTable tbody tr:hover td { background:color-mix(in srgb,var(--yellow) 4%,var(--surface)); }
+.accountTable th:first-child, .accountTable td:first-child { position:sticky; inset-inline-start:0; z-index:1; background:var(--surface); border-inline-end-color:var(--line-strong,var(--line)); min-width:170px; }
+.accountTable thead th:first-child { z-index:3; background:var(--surface-2); }
 .tableScroll td > strong, .tableScroll td > small, .tableScroll tbody th > strong, .tableScroll tbody th > small { display: block; }
 .tableScroll td > small, .tableScroll tbody th > small { margin-top: 4px; font-weight: 400; }
 .tableScroll tfoot th, .tableScroll tfoot td { background: color-mix(in srgb, var(--yellow) 9%, var(--surface)); border-top: 1px solid var(--line-strong, var(--line)); border-bottom: 0; }
@@ -116,6 +120,7 @@
 .clientHeading > button { flex-shrink: 0; }
 .profileGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 20px; }
 .profileGrid > div { display: grid; gap: 5px; align-content: start; min-width: 0; }
+.profileGrid > div > strong { overflow-wrap:anywhere; }
 .profileGrid dt { color: var(--muted); font-size: 11px; }
 .profileGrid dd { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .clientNote { border-top: 1px solid var(--line); margin-top: 18px !important; padding-top: 15px; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
@@ -130,6 +135,8 @@
 .statementTable td:nth-child(4) { min-width: 130px; max-width: 220px; overflow-wrap: anywhere; }
 .invoiceList { display: grid; gap: 14px; padding: 0 20px 22px; }
 .invoiceCard { display: grid; grid-template-columns: 1fr auto; gap: 14px 20px; padding: 20px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
+.invoiceCard > div:first-child { min-width:0; }
+.invoiceCard:hover { border-color:color-mix(in srgb,var(--yellow) 25%,var(--line)); }
 .invoiceCard h4 { margin: 8px 0 3px; font-size: 16px; overflow-wrap: anywhere; }
 .invoiceCard > div:nth-child(2) { display: grid; align-content: center; gap: 4px; text-align: left; justify-items: end; }
 .invoiceCard > div:nth-child(2) > .amount { font-size: 22px; }
@@ -188,18 +195,18 @@
   .sectionHeading > .actions { width: 100%; }
 }
 @media (max-width: 560px) {
-  .workspace { gap: 17px; } .identity { gap: 11px; } .heroIcon { width: 48px; height: 48px; border-radius: 13px; }
+  .workspace { gap: 17px; } .hero { padding:17px; border-radius:14px; } .identity { gap: 11px; } .heroIcon { width: 48px; height: 48px; border-radius: 13px; }
   .identity h2 { font-size: 25px; } .identity p { font-size: 11px; }
   .period { padding: 10px; gap: 7px; } .period label { flex: 1 1 70px; }
   .period select { min-width: 0; padding-inline-start: 8px; padding-inline-end: 18px; font-size: 11px; }
   .stats, .accountStats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .stats > article { padding: 14px 12px; border-radius: 12px; gap: 8px; }
-  .stats > article > span:first-child { font-size: 10px; } .stats .amount { font-size: 18px; }
+  .stats > article > span:first-child { font-size: 10px; } .stats .amount { font-size:clamp(14px,4.2vw,18px); gap:3px; }
   .panel { border-radius: 13px; } .panelTabs { padding-inline: 14px; gap: 7px; }
   .panelTabs > button { min-height: 55px; font-size: 11px; margin-inline-end: 6px; }
   .filters { padding: 14px 13px 11px; gap: 8px; } .search { flex-basis: 100%; }
   .filters > select { flex: 1; width: 100%; max-width: none; font-size: 11px; }
-  .filters > button { font-size: 11px; }
+  .filters > button { font-size: 11px; min-width:125px; }
   .statusTabs { padding-inline: 13px; gap: 6px; } .statusTabs > button { min-height: 32px; font-size: 10px; padding: 5px 8px; }
   .resultCaption { margin-inline: 13px; font-size: 10px; }
   .sectionHeading { padding: 18px 14px; gap: 12px; } .sectionHeading h3 { font-size: 18px; }
@@ -211,7 +218,7 @@
   .profileGrid dd { font-size: 12px; } .profileGrid dt { font-size: 10px; }
   .notice { margin-inline: 13px !important; padding: 11px; font-size: 11px; }
   .invoiceList { padding: 0 13px 15px; } .invoiceCard { padding: 14px; gap: 12px; }
-  .invoiceCard > div:nth-child(2) > .amount { font-size: 17px; } .invoiceCard h4 { font-size: 14px; }
+  .invoiceCard { grid-template-columns:minmax(0,1fr); } .invoiceCard > div:nth-child(2) { text-align:start; justify-items:start; border-top:1px solid var(--line); padding-top:11px; } .invoiceCard > div:nth-child(2) > .amount { font-size: 19px; } .invoiceCard h4 { font-size: 14px; }
   .invoiceCard > div:nth-child(2) > small { font-size: 9px; }
   .invoiceCard .actions > button { flex: 1; font-size: 10px; }
   .excludedNote, .invoiceNote { font-size: 11px; }
