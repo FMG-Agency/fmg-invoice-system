@@ -728,12 +728,14 @@ export type ProductionWorkOrder = {
   finalApprovedAt: string;
   draftInvoiceId: number | null;
   draftInvoiceCode: string;
+  invoiceLinkKind?: "converted" | "existing";
   createdAt: string;
   updatedAt: string;
 };
 
 export type ProductionState = {
   role: ProductionWorkflowRole;
+  canLinkExistingInvoices?: boolean;
   orders: ProductionWorkOrder[];
   clients: ProductionClientOption[];
   catalog: ProductionCatalogOption[];

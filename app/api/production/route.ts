@@ -6,6 +6,7 @@ import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
 import { canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../../lib/work-order-dates";
 import { notifyDocumentCreated } from "../../lib/document-notices";
+import { canLinkExistingInvoices, existingInvoiceOptions, InvoiceLinkError, linkExistingInvoice } from "../../lib/work-order-invoice-link";
 import { notifyUsers, administratorUserIds, workflowRecipientUserIds } from "../../lib/notifications";
 import type { ProductionCostOption, ProductionCrewMember, ProductionState, ProductionWorkflowRole, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../../types";
 
@@ -70,6 +71,7 @@ const storedAddonSchema = addonSelectionSchema.extend({
 
 const payloadSchema = z.discriminatedUnion("action", [
   z.object({action: z.literal("convertInvoice"), id: z.number().int().positive()}),
+  z.object({action: z.literal("linkInvoice"), id: z.number().int().positive(), invoiceId: z.number().int().positive()}),
   z.object({
     action: z.literal("create"),
     data: z.object({
@@ -309,6 +311,7 @@ function mapOrder(row: Record<string, unknown>): ProductionWorkOrder {
     finalApprovedAt,
     draftInvoiceId: row.draftInvoiceId === null || row.draftInvoiceId === undefined ? null : Number(row.draftInvoiceId),
     draftInvoiceCode: String(row.draftInvoiceCode ?? ""),
+    invoiceLinkKind: row.invoiceLinkKind === "existing" ? "existing" : "converted",
     createdAt: String(row.createdAt ?? ""),
     updatedAt: String(row.updatedAt ?? ""),
   };
@@ -332,6 +335,7 @@ async function getProductionState(session: AuthSession): Promise<ProductionState
         p.operation_manager_user_id AS operationManagerUserId, p.operation_manager_name AS operationManagerName,
         p.account_submitted_at AS accountSubmittedAt, p.production_submitted_at AS productionSubmittedAt,
         p.final_approved_at AS finalApprovedAt, p.draft_invoice_id AS draftInvoiceId,
+        p.invoice_link_kind AS invoiceLinkKind,
         COALESCE(d.generated_code, '') AS draftInvoiceCode,
         p.created_at AS createdAt, p.updated_at AS updatedAt
       FROM production_work_orders p LEFT JOIN documents d ON d.id = p.draft_invoice_id
@@ -373,6 +377,7 @@ async function getProductionState(session: AuthSession): Promise<ProductionState
 
   return {
     role,
+    canLinkExistingInvoices: canLinkExistingInvoices(session),
     orders,
     clients: role === "account_manager" || role === "operation_manager" || role === "administrator"
       ? clientsResult.results.map((row) => ({ id: Number(row.id), name: String(row.name ?? "") }))
@@ -520,10 +525,11 @@ function draftInvoiceContent(input: DraftInvoiceInput) {
 async function ensureDraftInvoice(input: DraftInvoiceInput) {
   const companyKey = input.scope.client.agencyKey === "digital_empire" ? "digital_empire" : "fmg";
   const content = draftInvoiceContent(input);
-  const existing = await database.prepare("SELECT id, generated_code AS generatedCode, status FROM documents WHERE production_work_order_id = ?")
-    .bind(input.workOrderId).first<{ id: number; generatedCode: string; status: string }>();
+  const existing = await database.prepare(`SELECT d.id, d.generated_code AS generatedCode, d.status, p.invoice_link_kind AS invoiceLinkKind
+    FROM documents d JOIN production_work_orders p ON p.id=d.production_work_order_id WHERE p.id=?`)
+    .bind(input.workOrderId).first<{ id: number; generatedCode: string; status: string; invoiceLinkKind: string }>();
   if (existing) {
-    if (existing.status === "Draft") {
+    if (existing.status === "Draft" && existing.invoiceLinkKind !== "existing") {
       await database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, date = ?, project = ?, items_json = ?,
           subtotal = ?, total = ? - COALESCE(discount, 0) + COALESCE(tax, 0), notes_exclusions = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?`)
@@ -569,6 +575,7 @@ async function ensureDraftInvoice(input: DraftInvoiceInput) {
 }
 
 function errorResponse(error: unknown) {
+  if (error instanceof InvoiceLinkError) return Response.json({error:error.message},{status:error.status});
   const message = error instanceof z.ZodError
     ? error.issues[0]?.message ?? "Invalid work order data."
     : error instanceof Error ? error.message : "Unexpected production workflow error.";
@@ -584,6 +591,11 @@ export async function GET(request: Request) {
     const session = await getSession(request);
     if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
     await ensureProductionDatabase();
+    const invoiceOptionsFor = new URL(request.url).searchParams.get("invoiceOptionsFor");
+    if (invoiceOptionsFor !== null) {
+      const orderId = z.coerce.number().int().positive().parse(invoiceOptionsFor);
+      return Response.json({invoices:await existingInvoiceOptions(session,orderId)}, {headers:{"Cache-Control":"private, no-store"}});
+    }
     return Response.json(await getProductionState(session));
   } catch (error) {
     return errorResponse(error);
@@ -703,11 +715,14 @@ export async function POST(request: Request) {
     } else if (payload.action === "managerEdit") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only the responsible Account Manager or administrator can edit work orders.");
       const existing = await database.prepare(`SELECT id, status, content_required AS contentRequired, content_submitted_at AS contentSubmittedAt, final_approved_at AS finalApprovedAt,
-          work_date AS workDate, created_by_user_id AS createdByUserId, production_manager_user_id AS productionManagerUserId
+          work_date AS workDate, client_id AS clientId, draft_invoice_id AS invoiceId, invoice_link_kind AS invoiceLinkKind,
+          created_by_user_id AS createdByUserId, production_manager_user_id AS productionManagerUserId
         FROM production_work_orders WHERE id = ?`)
-        .bind(payload.id).first<{ id: number; workDate: string; status: string; contentRequired: number; contentSubmittedAt: string; finalApprovedAt: string; createdByUserId: number; productionManagerUserId: number | null }>();
+        .bind(payload.id).first<{ id: number; workDate: string; clientId:number; invoiceId:number|null; invoiceLinkKind:string; status: string; contentRequired: number; contentSubmittedAt: string; finalApprovedAt: string; createdByUserId: number; productionManagerUserId: number | null }>();
       if (!existing) return Response.json({ error: "Work order not found." }, { status: 404 });
       if(!session.isAdmin&&existing.createdByUserId!==session.userId)return accessDenied("This work order belongs to another Account Manager.");
+      if (existing.invoiceId !== null && existing.invoiceLinkKind === "existing" && existing.clientId !== payload.data.clientId)
+        return Response.json({error:"This work order is linked to an existing invoice. Keep the same client."},{status:409});
       if (!canSetWorkOrderDate(payload.data.workDate, session.isAdmin, existing.workDate)) return accessDenied(WORK_ORDER_DATE_ERROR);
       const scope = await resolveScope(payload.data);
       const { client, bundles, addons } = scope;
@@ -732,12 +747,12 @@ export async function POST(request: Request) {
           addon_catalog_id = ?, addon_name = ?, addon_price = ?, addon_inputs_json = ?, addon_outputs_json = ?, addons_json = ?,
           work_date = ?, photographer_name = ?, model_name = ?, location = ?, call_time = ?, production_options_json = ?,
           content_note=COALESCE(?,content_note),content_references_json=COALESCE(?,content_references_json),account_note = ?, production_note = ?, operation_note = ?, draft_invoice_id = COALESCE(draft_invoice_id, ?), updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?`)
+        WHERE id = ? AND (invoice_link_kind <> 'existing' OR draft_invoice_id IS NULL OR client_id=?)`)
         .bind(payload.data.clientId, client.name, bundle.catalogId, bundle.name, bundle.price, JSON.stringify(bundle.inputs), JSON.stringify(bundle.outputs), JSON.stringify(bundles),
           primaryAddon?.catalogId ?? null, primaryAddon?.name ?? "", primaryAddon?.price ?? 0, JSON.stringify(primaryAddon?.inputs ?? []), JSON.stringify(primaryAddon?.outputs ?? []), JSON.stringify(addons),
           payload.data.workDate, firstOption(options, "photographer"), firstOption(options, "model"), firstOption(options, "location") || firstOption(options, "studio"),
-          payload.data.callTime, JSON.stringify(options),payload.data.contentNote??null,payload.data.contentReferences?JSON.stringify(payload.data.contentReferences):null, payload.data.accountNote, payload.data.productionNote, payload.data.operationNote, syncedDraftInvoice?.id ?? null, payload.id).run();
-      if (Number(updated.meta.changes) !== 1) return Response.json({ error: "Work order not found." }, { status: 404 });
+          payload.data.callTime, JSON.stringify(options),payload.data.contentNote??null,payload.data.contentReferences?JSON.stringify(payload.data.contentReferences):null, payload.data.accountNote, payload.data.productionNote, payload.data.operationNote, syncedDraftInvoice?.id ?? null, payload.id, payload.data.clientId).run();
+      if (Number(updated.meta.changes) !== 1) return Response.json({ error: "The work order or its linked invoice changed. Refresh and try again." }, { status: 409 });
       const workflowRecipients = existing.finalApprovedAt
         ? []
         : await administratorUserIds(session.userId);
@@ -751,6 +766,10 @@ export async function POST(request: Request) {
         entityId: payload.id,
         actorUserId: session.userId,
       });
+    } else if (payload.action === "linkInvoice") {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== new URL(request.url).origin) return accessDenied("Invalid request origin.");
+      await linkExistingInvoice(session, payload.id, payload.invoiceId);
     } else if (payload.action === "convertInvoice") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create an invoice.");
       const order = (await getProductionState(session)).orders.find(order => order.id === payload.id);
@@ -758,7 +777,7 @@ export async function POST(request: Request) {
       if (order.status !== "final_approved") return Response.json({error:"Complete the work-order details first."},{status:409});
       const existing = await database.prepare("SELECT id FROM documents WHERE production_work_order_id = ?").bind(order.id).first<{id:number}>();
       const invoice = existing ?? await ensureDraftInvoice({workOrderId:order.id,createdByUserId:session.userId,createdByName:displayName(session),clientId:order.clientId,workDate:order.workDate,accountNote:order.accountNote,productionNote:order.productionNote,operationNote:order.operationNote,options:order.productionOptions,scope:{client: {name:order.clientName,agencyKey:(await database.prepare("SELECT agency_key AS agencyKey FROM clients WHERE id = ?").bind(order.clientId).first<{agencyKey:string}>())?.agencyKey || "fmg"},bundles:order.bundles,addons:order.addons}});
-      await database.prepare("UPDATE production_work_orders SET draft_invoice_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(invoice.id,order.id).run();
+      await database.prepare("UPDATE production_work_orders SET draft_invoice_id = ?, invoice_link_kind = CASE WHEN draft_invoice_id=? THEN invoice_link_kind ELSE 'converted' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(invoice.id,invoice.id,order.id).run();
     } else {
       return Response.json({error:"Operations approval is no longer required. Complete the Production stage instead."},{status:409});
     }

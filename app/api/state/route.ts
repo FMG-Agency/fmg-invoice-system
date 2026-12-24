@@ -580,12 +580,19 @@ export async function POST(request: Request) {
       const math = documentMath(data);
       let savedInvoice: Record<string,unknown> | null = null;
       if(data.type === "invoice" && data.id) {
-        const paid = savedInvoice = await database.prepare(`SELECT d.client_id,d.currency,d.status,d.created_at,d.total,d.items_json,
+        const paid = savedInvoice = await database.prepare(`SELECT d.client_id,d.currency,d.status,d.created_at,d.total,d.items_json,d.production_work_order_id,
           ${invoiceLedgerSql().posted} AS ledgerPosted,${invoiceLedgerSql().version} AS ledgerVersion,
           (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id) AS entries,
           (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id) AS settled
           FROM documents d WHERE d.id=?`).bind(data.id).first();
         if (!paid) return Response.json({error:"Invoice not found."},{status:404});
+        if (paid.production_work_order_id !== null) {
+          const linkedOrder = await database.prepare(`SELECT p.client_id AS clientId, COALESCE(c.agency_key,'fmg') AS companyKey
+            FROM production_work_orders p JOIN clients c ON c.id=p.client_id WHERE p.id=?`)
+            .bind(paid.production_work_order_id).first<{clientId:number;companyKey:string}>();
+          if (linkedOrder && (linkedOrder.clientId !== data.clientId || linkedOrder.companyKey !== data.companyKey))
+            return Response.json({error:"An invoice linked to a work order must keep the same client and company."},{status:409});
+        }
         // Status is server-owned: saving never posts an invoice or manufactures a receipt.
         data.status=String(paid.status);
         if (paid.ledgerPosted && math.total<=0 && math.total!==Number(paid.total)) return Response.json({error:"A posted invoice must retain a positive debit. Record credits or adjustments from Client Accounts."},{status:400});
@@ -627,6 +634,10 @@ export async function POST(request: Request) {
         if (savedInvoice) {
           // Blob upload can overlap a send or payment; reject stale edits atomically.
           await database.batch([
+            database.prepare(`INSERT INTO client_ledger_guard(value) SELECT CASE WHEN NOT EXISTS (
+              SELECT 1 FROM documents d JOIN production_work_orders p ON p.id=d.production_work_order_id
+              JOIN clients c ON c.id=p.client_id WHERE d.id=? AND (p.client_id<>? OR COALESCE(c.agency_key,'fmg')<>?)
+            ) THEN 1 ELSE 0 END`).bind(data.id,data.clientId,data.companyKey),
             database.prepare(`INSERT INTO client_ledger_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents d WHERE d.id=? AND d.created_at=? AND d.status=? AND d.client_id=? AND d.currency=? AND ${invoiceLedgerSql().posted}=? AND ${invoiceLedgerSql().version}=? AND d.items_json=? AND
               (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id)=? AND
               (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id)=?) THEN 1 ELSE 0 END`)

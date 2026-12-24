@@ -5,7 +5,7 @@ import { reconcileInvoicePaymentStatement } from './invoice-payments';
 
 const kinds: Record<string,string> = {client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
 type Row = Record<string, unknown>;
-type Link = {table:string;column:string;ids:number[];created:Record<string,string>};
+type Link = {table:string;column:string;ids:number[];created:Record<string,string>;invoiceLinkKinds?:Record<string,string>};
 type Snapshot = {row:Row;children:Record<string,Row[]>;links:Link[]};
 const children: Record<string, [string,string][]> = {agency_tasks:[['task_submissions','task_id'],['task_revisions','task_id']],production_work_orders:[['production_work_order_events','work_order_id']],clients:[['client_portal_plans','client_id']]};
 const links: Record<string,[string,string][]> = {documents:[['production_work_orders','draft_invoice_id'],['client_financial_transactions','document_id']],production_work_orders:[['documents','production_work_order_id'],['production_crew_reviews','work_order_id']]};
@@ -33,7 +33,17 @@ export async function archiveStatement(table:string,where:string,args:unknown[],
   const childParts:string[]=[];
   for(const [child,key] of children[table]||[]) if(await exists(child)) childParts.push(`'${child}',json((SELECT json_group_array(${await rowJson(child,'c')}) FROM ${q(child)} c WHERE c.${q(key)}=t.id))`);
   const linkParts:string[]=[];
-  for(const [target,column] of links[table]||[]) if(await exists(target) && (await columns(target)).includes(column)) {const stamp=(await columns(target)).includes('created_at')?'created_at':"''";linkParts.push(`json_object('table','${target}','column','${column}','ids',json((SELECT json_group_array(id) FROM ${q(target)} WHERE ${q(column)}=t.id)),'created',json((SELECT json_group_object(id,${stamp}) FROM ${q(target)} WHERE ${q(column)}=t.id)))`);}
+  for(const [target,column] of links[table]||[]) {
+    if(!await exists(target)) continue;
+    const targetColumns=await columns(target);
+    if(!targetColumns.includes(column)) continue;
+    const stamp=targetColumns.includes('created_at')?'created_at':"''";
+    // Deleting an invoice clears the WO pointer. Keep the link's origin with the
+    // snapshot so a later conversion cannot make this manual invoice auto-sync.
+    const linkKind=table==='documents' && target==='production_work_orders' && targetColumns.includes('invoice_link_kind')
+      ? `,'invoiceLinkKinds',json((SELECT json_group_object(id,invoice_link_kind) FROM ${q(target)} WHERE ${q(column)}=t.id))` : '';
+    linkParts.push(`json_object('table','${target}','column','${column}','ids',json((SELECT json_group_array(id) FROM ${q(target)} WHERE ${q(column)}=t.id)),'created',json((SELECT json_group_object(id,${stamp}) FROM ${q(target)} WHERE ${q(column)}=t.id))${linkKind})`);
+  }
   const kind=table==='documents'?"CASE WHEN t.type='invoice' THEN 'Invoices' ELSE 'Quotations' END":`'${kinds[table]}'`;
   return database.prepare(`INSERT INTO trash_items(source_table,source_id,kind,title,snapshot_json,deleted_by)
     SELECT '${table}',t.id,${kind},${title},json_object('row',json(${await rowJson(table,'t')}),'children',json_object(${childParts.join(',')}),'links',json_array(${linkParts.join(',')})),? FROM ${q(table)} t WHERE ${where}`).bind(session.displayName||session.username,...args);
@@ -74,6 +84,54 @@ function restoredInvoiceSettlementGuard(documentId:number) {
       AND ${settled}>=0 AND ${settled}<=CAST(ROUND(d.total*100) AS INTEGER)
   ) THEN 1 ELSE 0 END`).bind(documentId);
 }
+
+// Restore the invoice/WO relationship as a pair, never one pointer at a time.
+// The checks execute in the same write batch as insertion and relinking.
+async function invoiceLinkRestore(table:string,snapshot:Snapshot,sourceId:number) {
+  const before:DatabaseStatement[]=[],after:DatabaseStatement[]=[];
+  if(table!=='documents' && table!=='production_work_orders') return {before,after};
+  const restoringInvoice=table==='documents';
+  const target=restoringInvoice?'production_work_orders':'documents';
+  const targetColumn=restoringInvoice?'draft_invoice_id':'production_work_order_id';
+  const directId=Number(snapshot.row[restoringInvoice?'production_work_order_id':'draft_invoice_id'])||0;
+  const archivedLinks=snapshot.links.filter(link=>link.table===target && link.column===targetColumn);
+  const targetIds=[...new Set([directId,...archivedLinks.flatMap(link=>link.ids)].filter(id=>id>0))];
+  if(!targetIds.length) return {before,after};
+  if(targetIds.length!==1 || !await exists(target)) throw new Error('Cannot restore: the linked invoice or work order is missing or inconsistent. Existing data has not been changed.');
+  const targetId=targetIds[0],orderId=restoringInvoice?targetId:sourceId,invoiceId=restoringInvoice?sourceId:targetId;
+  const documentColumns=await columns('documents'),orderColumns=await columns('production_work_orders');
+  const targetColumns=restoringInvoice?orderColumns:documentColumns;
+  const conditions=['t.id=?'],args:unknown[]=[targetId];
+  if(targetColumns.includes(targetColumn)) {conditions.push(`(t.${q(targetColumn)} IS NULL OR t.${q(targetColumn)}=?)`);args.push(sourceId);}
+  const archivedLink=archivedLinks.find(link=>link.ids.includes(targetId));
+  const stamp=archivedLink?.created?.[String(targetId)];
+  if(targetColumns.includes('created_at') && typeof stamp==='string' && stamp!=='') {conditions.push('t.created_at IS ?');args.push(stamp);}
+  if(targetColumns.includes('client_id') && snapshot.row.client_id!=null) {conditions.push('t.client_id=?');args.push(snapshot.row.client_id);}
+  if(targetColumns.includes('company_key') && snapshot.row.company_key!=null) {conditions.push('t.company_key=?');args.push(snapshot.row.company_key);}
+  if(!restoringInvoice && documentColumns.includes('type')) conditions.push("t.type='invoice'");
+  if(documentColumns.includes('production_work_order_id')) {
+    conditions.push('NOT EXISTS(SELECT 1 FROM documents WHERE production_work_order_id=? AND id<>?)');args.push(orderId,invoiceId);
+  }
+  if(orderColumns.includes('draft_invoice_id')) {
+    conditions.push('NOT EXISTS(SELECT 1 FROM production_work_orders WHERE draft_invoice_id=? AND id<>?)');args.push(invoiceId,orderId);
+  }
+  const clientColumns=await exists('clients')?await columns('clients'):[];
+  if(documentColumns.includes('company_key') && orderColumns.includes('client_id') && clientColumns.includes('agency_key')) {
+    if(restoringInvoice && snapshot.row.company_key!=null) {
+      conditions.push("EXISTS(SELECT 1 FROM clients c WHERE c.id=t.client_id AND COALESCE(c.agency_key,'fmg')=?)");args.push(snapshot.row.company_key);
+    } else if(!restoringInvoice && snapshot.row.client_id!=null) {
+      conditions.push("EXISTS(SELECT 1 FROM clients c WHERE c.id=? AND COALESCE(c.agency_key,'fmg')=t.company_key)");args.push(snapshot.row.client_id);
+    }
+  }
+  before.push(database.prepare(`INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM ${q(target)} t WHERE ${conditions.join(' AND ')}) THEN 1 ELSE 0 END`).bind(...args));
+  if(orderColumns.includes('draft_invoice_id')) {
+    const restoreKind=restoringInvoice && orderColumns.includes('invoice_link_kind');
+    const kind=archivedLink?.invoiceLinkKinds?.[String(orderId)]==='existing'?'existing':'converted';
+    after.push(database.prepare(`UPDATE production_work_orders SET draft_invoice_id=?${restoreKind?',invoice_link_kind=?':''} WHERE id=?`).bind(invoiceId,...(restoreKind?[kind]:[]),orderId));
+  }
+  if(documentColumns.includes('production_work_order_id')) after.push(database.prepare('UPDATE documents SET production_work_order_id=? WHERE id=?').bind(orderId,invoiceId));
+  return {before,after};
+}
 export async function restoreTrash(id:number){
   await ensureTrash();
   const item=await database.prepare("SELECT * FROM trash_items WHERE id=? AND expires_at>datetime('now')").bind(id).first<Row>();
@@ -82,11 +140,9 @@ export async function restoreTrash(id:number){
   const table=String(item.source_table).replace(':photo','');if(!kinds[table] && !(photo&&table==='production_locations')) throw new Error('Unsupported trash type');
   const snapshot=JSON.parse(String(item.snapshot_json)) as Snapshot;
   const statements:DatabaseStatement[]=[database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM trash_items WHERE id=? AND expires_at>datetime('now')) THEN 1 ELSE 0 END").bind(id)];
+  const invoiceLink=await invoiceLinkRestore(table,snapshot,Number(item.source_id));
+  statements.push(...invoiceLink.before);
   if(table==='documents') {
-    for(const link of snapshot.links.filter(l=>l.table==='production_work_orders')) for(const orderId of link.ids){
-      const stamp=link.created?.[String(orderId)];
-      if(stamp!==undefined && (await columns('production_work_orders')).includes('created_at')) statements.push(database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM production_work_orders WHERE id=? AND created_at<>?) THEN 0 ELSE 1 END").bind(orderId,stamp));
-    }
     const code=String(snapshot.row.generated_code),serial=Number(code.match(/(\d+)$/)?.[1]||0);
     statements.push(database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents WHERE category_id=? AND type=? AND CAST(substr(generated_code,length(rtrim(generated_code,'0123456789'))+1) AS INTEGER)=?) THEN 0 ELSE 1 END").bind(snapshot.row.category_id,snapshot.row.type,serial));
   }
@@ -111,6 +167,7 @@ export async function restoreTrash(id:number){
       statements.push(database.prepare(`UPDATE ${q(link.table)} SET ${q(link.column)}=? WHERE id=? AND ${q(link.column)} IS NULL AND ${hasCreated&&stamp!==undefined?'created_at=? AND ':''}${guard}`).bind(item.source_id,targetId,...(hasCreated&&stamp!==undefined?[stamp]:[]),id));
     }
   }
+  statements.push(...invoiceLink.after);
   if(table==='documents'){
     if(await exists('deleted_document_history')) statements.push(database.prepare('DELETE FROM deleted_document_history WHERE id=?').bind(item.source_id));
     const serial=Number(String(snapshot.row.generated_code).match(/(\d+)$/)?.[1]||0);

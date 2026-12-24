@@ -40,6 +40,7 @@ const productionSchema = [
     production_submitted_at TEXT NOT NULL DEFAULT '',
     final_approved_at TEXT NOT NULL DEFAULT '',
     draft_invoice_id INTEGER REFERENCES documents(id),
+    invoice_link_kind TEXT NOT NULL DEFAULT 'converted',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
@@ -133,6 +134,7 @@ export async function ensureProductionDatabase() {
       ["addons_json", "ALTER TABLE production_work_orders ADD COLUMN addons_json TEXT NOT NULL DEFAULT '[]'"],
       ["production_options_json", "ALTER TABLE production_work_orders ADD COLUMN production_options_json TEXT NOT NULL DEFAULT '[]'"],
       ["draft_invoice_id", "ALTER TABLE production_work_orders ADD COLUMN draft_invoice_id INTEGER"],
+      ["invoice_link_kind", "ALTER TABLE production_work_orders ADD COLUMN invoice_link_kind TEXT NOT NULL DEFAULT 'converted'"],
     ] as const;
     for (const [name, statement] of additions) {
       if (!names.has(name)) {

@@ -321,7 +321,7 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(workOrder, /INPUTS/);
   assert.match(workOrder, /OUTPUTS/);
   assert.match(workOrder, /PRICE · EGP/);
-  assert.match(workOrder, /Draft invoice/);
+  assert.match(workOrder, /Link existing invoice/);
   assert.match(workOrder, /FINAL APPROVED/);
   assert.match(workOrder, /Included in bundle/);
   assert.match(workOrder, /Extra cost/);
@@ -357,7 +357,8 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(workOrder, /Edit work order/);
   assert.match(workOrder, /Authorized manager correction/);
   assert.match(workOrder, /Final · editable/);
-  assert.match(workOrder, /linked Draft invoice updates automatically/);
+  assert.match(workOrder, /linked invoice updates automatically only while Draft/);
+  assert.match(workOrder, /existing invoice keeps its own details and amount/);
   assert.match(workOrder, /Custom add-on/);
   assert.match(workOrder, /previewOrder\.addons\.map/);
   assert.match(workOrder, /completing\.addons\.map/);

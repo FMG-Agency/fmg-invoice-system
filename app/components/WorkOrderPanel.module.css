@@ -142,6 +142,7 @@
 .invoiceAction svg { flex-shrink: 0; }
 .invoiceAction:disabled { opacity: .55; cursor: not-allowed; }
 .invoiceAction:focus-visible { outline: 2px solid var(--yellow-ink); outline-offset: 3px; }
+.invoiceActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .convertingIcon { animation: spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .convertingIcon { animation: none; } }
 .orderDetails > footer { min-height: 58px; padding: 11px 18px 11px 21px; border-top: 1px solid var(--line); background: var(--surface-2); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -184,6 +185,42 @@
 .lockedScope { margin: 16px 22px 0; }
 .workflowForm > footer { margin-top: 18px; display: flex; justify-content: flex-end; gap: 8px; }
 .workflowForm > footer button svg { flex: 0 0 auto; }
+
+.invoiceLinkModal { width: min(700px, 100%); }
+.invoiceLinkForm { padding: 18px 22px 20px; }
+.invoiceLinkHint { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); display: flex; align-items: center; gap: 11px; }
+.invoiceLinkHint svg { color: var(--yellow-ink); flex-shrink: 0; }
+.invoiceLinkHint p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.invoiceLinkSearch { min-width: 0; margin: 16px 0; padding: 0 12px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--muted); display: flex; align-items: center; gap: 9px; }
+.invoiceLinkSearch:focus-within { border-color: var(--yellow-ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 15%, transparent); }
+.invoiceLinkSearch svg { flex-shrink: 0; }
+.invoiceLinkSearch input { width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; box-shadow: none; }
+.invoiceListHeading { margin: 0 2px 9px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.invoiceListHeading span { color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: 1px; }
+.invoiceListHeading strong { color: var(--ink); font-size: 11px; font-weight: 600; }
+.invoiceChoices { min-width: 0; min-height: 120px; max-height: min(340px, 42vh); margin: 0; padding: 3px; border: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 8px; align-content: start; }
+.invoiceChoice { min-width: 0; padding: 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 12px; cursor: pointer; transition: border-color .15s, background .15s; }
+.invoiceChoice:hover { border-color: var(--yellow-ink); }
+.invoiceChoice:focus-within { outline: 2px solid var(--yellow-ink); outline-offset: 1px; }
+.invoiceChoiceSelected { border-color: var(--yellow-ink); background: color-mix(in srgb, var(--yellow) 10%, var(--surface)); }
+.invoiceChoice input { width: 17px; height: 17px; margin: 0; accent-color: #aa9200; }
+.invoiceChoiceDetails { min-width: 0; display: grid; gap: 5px; }
+.invoiceChoiceDetails > strong { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.invoiceChoiceDetails > span, .invoiceChoiceDetails > small { color: var(--muted); font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.invoiceChoiceDetails > small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.invoiceChoiceAmount { color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.invoiceChoices:disabled .invoiceChoice { opacity: .65; cursor: wait; }
+.invoiceLinkEmpty { min-height: 150px; padding: 22px 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; color: var(--muted); }
+.invoiceLinkEmpty > strong { font-size: 12px; color: var(--ink); }
+.invoiceLinkEmpty > p { max-width: 350px; margin: 0; font-size: 11px; line-height: 1.6; }
+.invoiceLinkError { margin: 0 0 14px; padding: 11px 12px; border: 1px solid color-mix(in srgb, #d04d4d 45%, var(--line)); border-radius: 10px; background: color-mix(in srgb, #d04d4d 8%, var(--surface)); color: var(--ink); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; line-height: 1.5; }
+.invoiceLinkError > button { padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.invoiceLinkForm > footer { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.invoiceLinkForm > footer > span { min-width: 0; flex: 1 1 160px; color: var(--muted); font-size: 11px; display: grid; gap: 5px; }
+.invoiceLinkForm > footer > span small { font-size: 8px; font-weight: 800; letter-spacing: 1px; }
+.invoiceLinkForm > footer > span strong { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.invoiceLinkForm > footer > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.invoiceLinkForm button:disabled { opacity: .55; cursor: not-allowed; }
 
 .catalogDetails { border: 1px solid var(--line); border-radius: 11px; overflow: hidden; background: var(--surface-2); }
 .catalogDetails > header { padding: 10px 12px; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 9px; }
@@ -367,6 +404,7 @@
   .modalLayer { padding: 10px; }
   .modalCard { max-height: calc(100vh - 20px); border-radius: 14px; }
   .modalCard > header, .workflowForm { padding-left: 15px; padding-right: 15px; }
+  .invoiceLinkForm { padding: 15px; }
   .formGrid { grid-template-columns: 1fr; }
   .wide { grid-column: auto; }
   .workflowForm > footer { display: grid; grid-template-columns: 1fr; }
@@ -407,6 +445,11 @@
   .resultCount { justify-self: start; padding: 3px 6px 5px; }
   .orderCardToggle, .orderScope, .orderDetails > footer, .invoiceOverview { padding-right: 13px; padding-left: 16px; }
   .invoiceOverview .invoiceAction { flex: 1 1 100%; }
+  .invoiceActions { width: 100%; }
+  .invoiceChoice { grid-template-columns: 18px minmax(0, 1fr); gap: 9px; }
+  .invoiceChoiceAmount { grid-column: 2; }
+  .invoiceLinkForm > footer > div { width: 100%; }
+  .invoiceLinkForm > footer button { flex: 1; justify-content: center; }
   .orderIdentity > div { align-items: flex-start; flex-direction: column; gap: 5px; }
   .orderCard h3 { white-space: normal; }
   .locked { padding: 5px; border: 1px solid var(--line); border-radius: 7px; }

@@ -14,6 +14,7 @@ import {
   FileCheck2,
   Inbox,
   LoaderCircle,
+  Link2,
   ListFilter,
   LockKeyhole,
   NotebookPen,
@@ -371,6 +372,109 @@ function ValueField({ label, value, icon }: { label: string; value: string; icon
   return <div className={styles.valueField}><span>{icon}{label}</span><strong>{value || "—"}</strong></div>;
 }
 
+type ExistingInvoiceOption = {
+  id: number;
+  generatedCode: string;
+  date: string;
+  total: number;
+  currency: string;
+  project: string;
+  categoryName: string;
+};
+
+function LinkExistingInvoiceModal({ order, saving, onClose, onLink }: {
+  order: ProductionWorkOrder;
+  saving: boolean;
+  onClose: () => void;
+  onLink: (invoiceId: number) => Promise<void>;
+}) {
+  const [invoices, setInvoices] = useState<ExistingInvoiceOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [reload, setReload] = useState(0);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    void fetch(`/api/production?invoiceOptionsFor=${order.id}`, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const result = await response.json() as { invoices?: ExistingInvoiceOption[]; error?: string };
+        if (!response.ok) throw new Error(result.error || "Could not load available invoices.");
+        if (!cancelled) setInvoices(result.invoices ?? []);
+      }).catch((reason: unknown) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load available invoices.");
+      }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; controller.abort(); };
+  }, [order.id, reload]);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    searchRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  const search = query.trim().toLowerCase();
+  const visibleInvoices = invoices.filter(invoice => !search || [invoice.generatedCode, invoice.project, invoice.categoryName, invoice.date].some(value => value.toLowerCase().includes(search)));
+  const selectedInvoice = invoices.find(invoice => invoice.id === selectedId);
+
+  function refreshInvoices() {
+    setLoading(true);
+    setError("");
+    setInvoices([]);
+    setSelectedId(null);
+    setReload(value => value + 1);
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedInvoice || saving || loading) return;
+    setError("");
+    try { await onLink(selectedInvoice.id); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Could not link this invoice."); }
+  }
+
+  function dialogKeyDown(event: React.KeyboardEvent) {
+    if (event.key === "Escape") { event.preventDefault(); if (!saving) onClose(); }
+    if (event.key !== "Tab") return;
+    const elements = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? []);
+    const first = elements[0];
+    const last = elements.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }
+
+  return <div className={styles.modalLayer} role="presentation" onMouseDown={event => event.target === event.currentTarget && !saving && onClose()}>
+    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceLinkModal}`} role="dialog" aria-modal="true" aria-labelledby="link-invoice-title" onKeyDown={dialogKeyDown}>
+      <header><div><span>CONNECT YOUR DOCUMENTS</span><h2 id="link-invoice-title">Link existing invoice</h2><p>{order.code} · {order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
+      <form className={styles.invoiceLinkForm} onSubmit={submit}>
+        <div className={styles.invoiceLinkHint}><Link2 size={18} /><p>Choose an unlinked invoice for this client. Its number, amount and details stay unchanged.</p></div>
+        <label className={styles.invoiceLinkSearch}><Search size={17} /><input ref={searchRef} value={query} onChange={event => setQuery(event.target.value)} disabled={saving} placeholder="Search invoice number or project…" aria-label="Search available invoices" /></label>
+        {error && <div className={styles.invoiceLinkError} role="alert"><span>{error}</span><button type="button" disabled={saving || loading} onClick={refreshInvoices}>Refresh invoices</button></div>}
+        <div className={styles.invoiceListHeading}><span>AVAILABLE INVOICES</span><strong>{loading ? "Loading…" : `${visibleInvoices.length} shown`}</strong></div>
+        <fieldset className={styles.invoiceChoices} disabled={saving || loading} aria-label="Choose an invoice" aria-busy={loading}>
+          {loading ? <div className={styles.invoiceLinkEmpty} role="status"><LoaderCircle size={22} className={styles.convertingIcon} /><strong>Loading invoices…</strong></div>
+            : visibleInvoices.length ? visibleInvoices.map(invoice => <label key={invoice.id} className={`${styles.invoiceChoice} ${selectedId === invoice.id ? styles.invoiceChoiceSelected : ""}`}>
+              <input type="radio" name="existing-invoice" value={invoice.id} checked={selectedId === invoice.id} onChange={() => setSelectedId(invoice.id)} />
+              <span className={styles.invoiceChoiceDetails}><strong>{invoice.generatedCode}</strong><span>{prettyDate(invoice.date)} · {invoice.categoryName}</span>{invoice.project && <small>{invoice.project}</small>}</span>
+              <strong className={styles.invoiceChoiceAmount}>{invoice.currency} {new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(invoice.total)}</strong>
+            </label>)
+              : !error && <div className={styles.invoiceLinkEmpty}><Inbox size={25} /><strong>{search ? "No invoices match your search" : "No available invoices for this client"}</strong><p>{search ? "Try another invoice number or clear your search." : "Only existing invoices that are not linked to another work order appear here."}</p></div>}
+        </fieldset>
+        <footer><span>{selectedInvoice ? <><small>SELECTED INVOICE</small><strong>{selectedInvoice.generatedCode}</strong></> : "Select an invoice to continue"}</span><div><button type="button" className="secondary-button" disabled={saving} onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={!selectedInvoice || saving || loading}>{saving ? <><LoaderCircle size={16} className={styles.convertingIcon} /> Linking…</> : <><Link2 size={16} /> Link invoice</>}</button></div></footer>
+      </form>
+    </section>
+  </div>;
+}
+
 export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoice, initialOrderId }: {
   initialOrderId?: number | null;
   showToast: (message: string) => void;
@@ -381,6 +485,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [convertingOrderId, setConvertingOrderId] = useState<number | null>(null);
+  const [linkingOrder, setLinkingOrder] = useState<ProductionWorkOrder | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [completing, setCompleting] = useState<ProductionWorkOrder | null>(null);
   const [adminEditing, setAdminEditing] = useState<ProductionWorkOrder | null>(null);
@@ -519,7 +624,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       setCompleting(null);
       setProductionDraft(blankProductionDraft());
       setFilter("final_approved");
-      showToast("Work order ready. Use Convert to invoice when needed.");
+      showToast(completing.draftInvoiceId ? "Work order ready. Its linked invoice remains available." : "Work order ready. Convert to invoice or link an existing invoice when needed.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not approve the production details.");
     }
@@ -544,14 +649,14 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       if (previewOrder?.id === adminEditing.id && editedOrder) setPreviewOrder(editedOrder);
       setAdminEditing(null);
       setAdminDraft(null);
-      showToast(`${adminEditing.code} was updated and remains ${statusLabel(adminEditing)}.${adminEditing.status === "final_approved" ? " Its linked Draft invoice was synchronized." : ""}`);
+      showToast(`${adminEditing.code} was updated and remains ${statusLabel(adminEditing)}.${adminEditing.draftInvoiceId ? adminEditing.invoiceLinkKind === "existing" ? " The existing invoice was kept unchanged." : " Its linked invoice is synchronized only while Draft." : ""}`);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not edit the work order.");
     }
   }
 
   async function deleteOrder(order: ProductionWorkOrder) {
-    const invoiceNote = order.draftInvoiceId ? "\n\nThe linked Draft invoice will remain available in Invoices." : "";
+    const invoiceNote = order.draftInvoiceId ? "\n\nThe linked invoice will remain available in Invoices." : "";
     if (!window.confirm(`Delete ${order.code} for ${order.clientName}? This cannot be undone.${invoiceNote}`)) return;
     try {
       await mutate({ action: "delete", id: order.id });
@@ -559,7 +664,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       if (previewOrder?.id === order.id) setPreviewOrder(null);
       if (adminEditing?.id === order.id) { setAdminEditing(null); setAdminDraft(null); }
       if (completing?.id === order.id) setCompleting(null);
-      showToast(`${order.code} was deleted. ${order.draftInvoiceId ? "Its Draft invoice was kept." : ""}`.trim());
+      showToast(`${order.code} was deleted. ${order.draftInvoiceId ? "Its linked invoice was kept." : ""}`.trim());
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not delete the work order.");
     }
@@ -578,6 +683,16 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     } finally {
       setConvertingOrderId(null);
     }
+  }
+
+  async function linkExistingInvoice(invoiceId: number) {
+    if (!linkingOrder || saving || convertingOrderId !== null) return;
+    const nextState = await mutate({ action: "linkInvoice", id: linkingOrder.id, invoiceId });
+    const updatedOrder = nextState.orders.find(order => order.id === linkingOrder.id);
+    if (previewOrder?.id === linkingOrder.id && updatedOrder) setPreviewOrder(updatedOrder);
+    setLinkingOrder(null);
+    showToast(`${linkingOrder.code} linked to ${updatedOrder?.draftInvoiceCode || "the selected invoice"}. Invoice details are unchanged.`);
+    await onWorkspaceChanged?.();
   }
 
   function printWorkOrder() {
@@ -673,9 +788,12 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
             <div className={styles.invoiceOverview}>
               <div className={`${styles.invoiceStatus} ${order.draftInvoiceId ? styles.invoiceConverted : ""}`}>
                 <span className={styles.invoiceStatusIcon}>{order.draftInvoiceId ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
-                <span><strong>{order.draftInvoiceId ? "Converted to invoice" : "Not converted to invoice"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice created" : finalApproved ? "Invoice number assigned when converted" : "Complete and approve this order first"}</small></span>
+                <span><strong>{order.draftInvoiceId ? order.invoiceLinkKind === "existing" ? "Linked to invoice" : "Converted to invoice" : "No invoice linked"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice linked" : finalApproved ? "Invoice number assigned when converted" : state.canLinkExistingInvoices ? "Link an existing invoice, or complete this order to create one" : "Complete and approve this order first"}</small></span>
               </div>
-              {order.draftInvoiceId ? onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button> : canCreate && <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>}
+              {order.draftInvoiceId ? onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button> : canCreate && <div className={styles.invoiceActions}>
+                {state.canLinkExistingInvoices && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => setLinkingOrder(order)}><Link2 size={15} /> Link existing invoice</button>}
+                <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>
+              </div>}
             </div>
           </header>
 
@@ -730,6 +848,8 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       </section>
     </div>}
 
+    {linkingOrder && <LinkExistingInvoiceModal key={linkingOrder.id} order={linkingOrder} saving={saving} onClose={() => !saving && setLinkingOrder(null)} onLink={linkExistingInvoice} />}
+
     {createOpen && <WorkflowModal title="Create Media Guide work order" description="Account Manager stage · every field below becomes read-only after submission." onClose={() => !saving && setCreateOpen(false)}>
       <form className={styles.workflowForm} onSubmit={createOrder}>
         <div className={styles.formGrid}>
@@ -758,16 +878,16 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <div className={styles.wide}><ProductionOptionsEditor options={productionDraft.options} crew={state.crew} modelCatalogUrl={state.modelCatalogUrl} onChange={(options) => setProductionDraft({ ...productionDraft, options })} /></div>
           <label className={styles.wide}><span>Shoot resources note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={productionDraft.productionNote} onChange={(event) => setProductionDraft({ ...productionDraft, productionNote: event.target.value })} placeholder="Add production instructions, equipment notes, or special arrangements." /></label>
         </div>
-        <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final production approval</strong><small>Approval completes the work order. An invoice is created only with Convert to invoice. Only production options marked Extra cost are added above the selected bundle prices.</small></span></div>
+        <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final production approval</strong><small>{completing.invoiceLinkKind === "existing" && completing.draftInvoiceId ? "Approval completes this work order. The existing linked invoice keeps its own details and amount." : "Approval completes the work order. An invoice is created only with Convert to invoice. Only production options marked Extra cost are added above the selected bundle prices."}</small></span></div>
         <footer><button type="button" className="secondary-button" onClick={() => setCompleting(null)} disabled={saving}>Back</button><button className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} /> Approving…</> : <><CheckCircle2 size={16} /> Approve work order</>}</button></footer>
       </form>
     </WorkflowModal>}
 
-    {adminEditing && adminDraft && <WorkflowModal title={`${state.role === "administrator" ? "Administrator" : "Account Manager"} edit · ${adminEditing.code}`} description={`Correct Account and Production data while keeping ${statusLabel(adminEditing)} as the current workflow stage.${adminEditing.draftInvoiceId ? " The linked Draft invoice will be synchronized." : ""}`} onClose={() => !saving && setAdminEditing(null)}>
+    {adminEditing && adminDraft && <WorkflowModal title={`${state.role === "administrator" ? "Administrator" : "Account Manager"} edit · ${adminEditing.code}`} description={`Correct Account and Production data while keeping ${statusLabel(adminEditing)} as the current workflow stage.${adminEditing.draftInvoiceId ? adminEditing.invoiceLinkKind === "existing" ? " The existing invoice will remain unchanged." : " The linked invoice will be synchronized only while Draft." : ""}`} onClose={() => !saving && setAdminEditing(null)}>
       <form className={styles.workflowForm} onSubmit={saveAdminEdit}>
         <div className={styles.formGrid}>
           <label><span>Work order type</span><select value="media_guide" disabled><option value="media_guide">Media Guide work order</option></select></label>
-          <label><span>Client</span><select required value={adminDraft.clientId || ""} onChange={(event) => setAdminDraft({ ...adminDraft, clientId: Number(event.target.value) })}><option value="">Choose client</option>{state.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
+          <label><span>Client{adminEditing.invoiceLinkKind === "existing" && adminEditing.draftInvoiceId ? <small>Linked invoice client</small> : null}</span><select required disabled={adminEditing.invoiceLinkKind === "existing" && Boolean(adminEditing.draftInvoiceId)} value={adminDraft.clientId || ""} onChange={(event) => setAdminDraft({ ...adminDraft, clientId: Number(event.target.value) })}><option value="">Choose client</option>{state.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
           <label><span>Production date <small>{canBackdate ? "Past dates allowed · Administrator" : adminEditing.workDate < today ? "Keep the saved date, or choose today or later" : "Today or a future date · Cairo time"}</small></span><input required type="date" min={canBackdate || (adminDraft.workDate === adminEditing.workDate && adminEditing.workDate < today) ? undefined : today} value={adminDraft.workDate} onChange={(event) => setAdminDraft({ ...adminDraft, workDate: event.target.value })} /></label>
           <label><span>Call time <small>Optional before completion</small></span><input type="time" value={adminDraft.callTime} onChange={(event) => setAdminDraft({ ...adminDraft, callTime: event.target.value })} /></label>
           <div className={styles.wide}><BundlesEditor available={bundles} selected={adminDraft.bundles} onChange={(selectedBundles) => setAdminDraft((current) => current ? ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }) : current)} /></div>
@@ -777,7 +897,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <label className={styles.wide}><span>Shoot resources note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.productionNote} onChange={(event) => setAdminDraft({ ...adminDraft, productionNote: event.target.value })} /></label>
           {adminDraft.operationNote && <p className={styles.cardNote}>Previous operations note: {adminDraft.operationNote}</p>}
         </div>
-        <div className={styles.finalWarning}><Pencil size={18} /><span><strong>Authorized manager correction</strong><small>Saving updates the order without changing its approval stage.{adminEditing.draftInvoiceId ? " The linked Draft invoice updates automatically." : ""}</small></span></div>
+        <div className={styles.finalWarning}><Pencil size={18} /><span><strong>Authorized manager correction</strong><small>Saving updates the order without changing its approval stage.{adminEditing.draftInvoiceId ? adminEditing.invoiceLinkKind === "existing" ? " The existing invoice keeps its own details and amount." : " The linked invoice updates automatically only while Draft." : ""}</small></span></div>
         <footer><button type="button" className="secondary-button" onClick={() => setAdminEditing(null)} disabled={saving}>Back</button><button className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} /> Saving…</> : <><CheckCircle2 size={16} /> Save corrections</>}</button></footer>
       </form>
     </WorkflowModal>}
