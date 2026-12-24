@@ -52,6 +52,23 @@ test('Trash enforces admin access, atomically restores related rows, prevents co
   assert.ok((await app.listTrash()).some(i=>i.id===doc.id));
   await db.prepare('DELETE FROM documents WHERE id=2').run();await app.restoreTrash(doc.id);
   assert.equal((await db.prepare('SELECT draft_invoice_id AS id FROM production_work_orders WHERE id=1').first()).id,1);
+  // Work-order numbers are independent: an unrelated invoice with the same numeric
+  // suffix must not prevent restoring a work order or consume an invoice reuse slot.
+  await db.prepare('INSERT INTO production_work_orders VALUES(8,NULL)').run();
+  await app.trashDelete('production_work_orders','id=?',[8],admin);
+  const independentOrder=(await app.listTrash()).find(i=>i.kind==='Work Orders'&&i.sourceId===8)
+    ?? (await app.listTrash()).find(i=>i.kind==='Work Orders'&&i.title==='WO-0008');
+  assert.ok(independentOrder);
+  await db.prepare("INSERT INTO documents VALUES(8,'Other-MG0008','invoice',1,'')").run();
+  await db.prepare('CREATE TABLE reusable_document_serials(category_id INTEGER,serial INTEGER,PRIMARY KEY(category_id,serial))').run();
+  await db.prepare('CREATE TABLE reusable_work_order_serials(serial INTEGER PRIMARY KEY)').run();
+  await db.prepare('INSERT INTO reusable_document_serials VALUES(1,8)').run();
+  await db.prepare('INSERT INTO reusable_work_order_serials VALUES(8)').run();
+  await app.restoreTrash(independentOrder.id);
+  assert.equal((await db.prepare('SELECT id FROM production_work_orders WHERE id=8').first()).id,8);
+  assert.equal(await db.prepare('SELECT serial FROM reusable_work_order_serials WHERE serial=8').first(),null);
+  assert.ok(await db.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=1 AND serial=8').first(),'Restoring a work order must not mutate the invoice reuse pool');
+  assert.equal((await db.prepare('SELECT generated_code AS code FROM documents WHERE id=8').first()).code,'Other-MG0008');
   // Reusing a released work-order ID can create separate Trash entries safely.
   await app.trashDelete('production_work_orders','id=?',[1],admin);
   await db.prepare('INSERT INTO production_work_orders VALUES(1,1)').run();

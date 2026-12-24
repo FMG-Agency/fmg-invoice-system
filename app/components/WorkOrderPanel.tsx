@@ -569,8 +569,9 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     if (saving || convertingOrderId !== null) return;
     setConvertingOrderId(order.id);
     try {
-      await mutate({ action: "convertInvoice", id: order.id });
-      showToast(`${order.code} converted to invoice successfully.`);
+      const nextState = await mutate({ action: "convertInvoice", id: order.id });
+      const invoiceCode = nextState.orders.find((item) => item.id === order.id)?.draftInvoiceCode;
+      showToast(invoiceCode ? `${order.code} converted to ${invoiceCode}.` : `${order.code} converted to invoice successfully.`);
       await onWorkspaceChanged?.();
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not create invoice.");
@@ -672,7 +673,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
             <div className={styles.invoiceOverview}>
               <div className={`${styles.invoiceStatus} ${order.draftInvoiceId ? styles.invoiceConverted : ""}`}>
                 <span className={styles.invoiceStatusIcon}>{order.draftInvoiceId ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
-                <span><strong>{order.draftInvoiceId ? "Converted to invoice" : "Not converted to invoice"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice created" : finalApproved ? "Ready to create an invoice" : "Complete and approve this order first"}</small></span>
+                <span><strong>{order.draftInvoiceId ? "Converted to invoice" : "Not converted to invoice"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice created" : finalApproved ? "Invoice number assigned when converted" : "Complete and approve this order first"}</small></span>
               </div>
               {order.draftInvoiceId ? onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button> : canCreate && <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>}
             </div>

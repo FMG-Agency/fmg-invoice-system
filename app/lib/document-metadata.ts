@@ -5,6 +5,8 @@ export async function ensureDocumentMetadata() {
   await database.prepare("CREATE TABLE IF NOT EXISTS deleted_document_history (id INTEGER PRIMARY KEY, generated_code TEXT NOT NULL UNIQUE, snapshot_json TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
   await database.prepare("CREATE TABLE IF NOT EXISTS quotation_counters (category_id INTEGER PRIMARY KEY, counter INTEGER NOT NULL DEFAULT 0)").run();
   await database.prepare("CREATE TABLE IF NOT EXISTS reusable_quotation_serials (category_id INTEGER NOT NULL, serial INTEGER NOT NULL, PRIMARY KEY(category_id, serial))").run();
+  await database.prepare("CREATE TABLE IF NOT EXISTS work_order_counters (id INTEGER PRIMARY KEY CHECK(id = 1), counter INTEGER NOT NULL DEFAULT 0)").run();
+  await database.prepare("CREATE TABLE IF NOT EXISTS reusable_work_order_serials (serial INTEGER PRIMARY KEY)").run();
   const columns = await database.prepare("PRAGMA table_info(documents)").all<{ name: string }>();
   for (const [name, definition] of [["source_quotation_id", "INTEGER"], ["created_by_user_id", "INTEGER"], ["created_by_name", "TEXT NOT NULL DEFAULT ''"]]) {
     if (columns.results.some((column) => column.name === name)) continue;
@@ -17,21 +19,23 @@ export async function ensureDocumentMetadata() {
   await database.prepare("CREATE UNIQUE INDEX IF NOT EXISTS documents_source_quotation ON documents(source_quotation_id) WHERE source_quotation_id IS NOT NULL").run();
 }
 
-// Reserve from the Media Guide counter before inserting a work order. Manual
-// documents use the same atomic counter, so they cannot consume a reserved number.
+// Work orders have their own sequence. Creating one must not reserve an invoice
+// number; that number is allocated only when Convert to invoice is requested.
 export async function reserveWorkOrderNumber() {
-  const media = await database.prepare("SELECT id FROM categories WHERE LOWER(TRIM(name)) = 'media guide'").first<{id:number}>();
-  if (!media) throw new Error("Media Guide category is required.");
-  const reused = await takeReusableSerial(media.id);
-  if (reused !== null) return reused;
-  const category = await database.prepare(`UPDATE categories
-    SET counter = MAX(counter,
+  const reused = await database.prepare(`DELETE FROM reusable_work_order_serials
+    WHERE serial = (SELECT MIN(serial) FROM reusable_work_order_serials
+      WHERE NOT EXISTS (SELECT 1 FROM production_work_orders WHERE id = serial))
+    RETURNING serial`).first<{ serial: number }>();
+  if (reused) return reused.serial;
+  const sequence = await database.prepare(`INSERT INTO work_order_counters (id, counter)
+    VALUES (1, MAX(COALESCE((SELECT MAX(id) FROM production_work_orders), 0),
+      COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'production_work_orders'), 0)) + 1)
+    ON CONFLICT(id) DO UPDATE SET counter = MAX(work_order_counters.counter,
       COALESCE((SELECT MAX(id) FROM production_work_orders), 0),
-      COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'production_work_orders'), 0)) + 1,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE LOWER(TRIM(name)) = 'media guide' RETURNING counter`).first<{ counter: number }>();
-  if (!category) throw new Error("The Media Guide category is required before creating a work order.");
-  return category.counter;
+      COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'production_work_orders'), 0)) + 1
+    RETURNING counter`).first<{ counter: number }>();
+  if (!sequence) throw new Error("Could not allocate a work-order number.");
+  return sequence.counter;
 }
 
 async function takeReusableSerial(categoryId: number) {
@@ -54,12 +58,16 @@ export async function reserveDocumentNumber(categoryId: number, type: "invoice" 
   }
   return database.prepare("UPDATE categories SET counter = counter + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING prefix, counter").bind(categoryId).first<{prefix:string;counter:number}>();
 }
-// Run in the same write batch as deletion: a live document or work order keeps its number.
+// Run in the same write batch as deletion. Invoice and work-order numbers are independent.
 export function releaseDocumentSerial(categoryId: number, serial: number) {
   return database.prepare(`INSERT OR IGNORE INTO reusable_document_serials (category_id, serial)
     SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM documents d JOIN categories c ON c.id=d.category_id
-      WHERE (d.type='invoice' OR d.generated_code NOT GLOB ('*-Q' || c.prefix || '[0-9]*')) AND d.category_id=? AND CAST(SUBSTR(d.generated_code, LENGTH(RTRIM(d.generated_code, '0123456789')) + 1) AS INTEGER)=?)
-    AND NOT EXISTS (SELECT 1 FROM production_work_orders p JOIN categories c ON LOWER(TRIM(c.name))='media guide' WHERE c.id=? AND p.id=?)`).bind(categoryId,serial,categoryId,serial,categoryId,serial);
+      WHERE (d.type='invoice' OR d.generated_code NOT GLOB ('*-Q' || c.prefix || '[0-9]*')) AND d.category_id=? AND CAST(SUBSTR(d.generated_code, LENGTH(RTRIM(d.generated_code, '0123456789')) + 1) AS INTEGER)=?)`).bind(categoryId,serial,categoryId,serial);
+}
+
+export function releaseWorkOrderNumber(serial: number) {
+  return database.prepare(`INSERT OR IGNORE INTO reusable_work_order_serials (serial)
+    SELECT ? WHERE NOT EXISTS (SELECT 1 FROM production_work_orders WHERE id = ?)`).bind(serial, serial);
 }
 
 export function releaseQuotationSerial(categoryId:number,serial:number) {

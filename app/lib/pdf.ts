@@ -381,13 +381,13 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
     text(doc, "PAYMENT TERMS", 17, y + 6.2, { fontSize: 7, bold: true });
     doc.setDrawColor("#d8d8d8");
     doc.rect(56, y, 140, paymentTermsHeight);
-    text(doc, paymentTermsText, 59, y + 6.2, { fontSize: 7, maxWidth: 134 });
+    text(doc, paymentTermsText, 59, y + 6.2, { fontSize: 7, maxWidth: 134, align: "left" });
     y += paymentTermsHeight;
     doc.setFillColor(theme.light);
     doc.rect(14, y, 42, notesHeight, "F");
     text(doc, "NOTES / EXCLUSIONS", 17, y + 6.2, { fontSize: 7, bold: true });
     doc.rect(56, y, 140, notesHeight);
-    text(doc, notesText, 59, y + 6.2, { fontSize: 7, maxWidth: 134 });
+    text(doc, notesText, 59, y + 6.2, { fontSize: 7, maxWidth: 134, align: "left" });
     y += notesHeight + 4;
   }
   if (draft.type === "quotation") {

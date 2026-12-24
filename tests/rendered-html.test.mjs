@@ -389,7 +389,8 @@ test("ships the locked Media Guide production workflow", async () => {
   assert.match(productionApi, /addons_json/);
   assert.match(productionApi, /Only an administrator can delete production work orders/);
   assert.match(productionApi, /DELETE FROM production_work_orders WHERE id = \?/);
-  assert.match(productionApi, /INSERT OR IGNORE INTO documents/);
+  // Conversion numbering and atomic/idempotent inserts are verified behaviorally
+  // in documents.test.mjs; do not lock this shipping check to one SQL insert form.
   assert.match(productionApi, /'Draft'/);
   assert.doesNotMatch(productionApi, /action: z\.literal\("(?:update|cancel)"\)/);
   assert.match(migration, /CREATE TABLE `production_work_orders`/);

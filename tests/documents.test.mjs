@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-test('new work orders reserve matching invoice numbers; creators survive edits and legacy codes stay unchanged', async () => {
+test('work-order conversions take current invoice numbers; creators survive edits and legacy codes stay unchanged', async () => {
   process.env.TURSO_DATABASE_URL = 'file::memory:';
   delete process.env.TURSO_AUTH_TOKEN;
   delete process.env.VAPID_PRIVATE_KEY;
@@ -51,7 +51,7 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   state=await call(app.save,{action:'saveDocument',data});
   const legacy=state.documents[0];
   assert.match(legacy.generatedCode,/-QMG0001$/);
-  assert.equal(state.categories.find(c=>c.id===category.id).counter,category.counter,'Quotation must not consume invoice/WO numbers');
+  assert.equal(state.categories.find(c=>c.id===category.id).counter,category.counter,'Quotation must not consume invoice numbers');
   assert.equal(legacy.createdByName,'Original Author');
   assert.equal(legacy.createdByUserId,101);
   assert.equal(legacy.items[0].textAlign,'right');
@@ -78,9 +78,11 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   // Simulate an old record with no author tracking, preserving its real code.
   await app.database.prepare("UPDATE documents SET created_by_name='', created_by_user_id=NULL WHERE id=?").bind(legacy.id).run();
   const scope={clientId:client.id,bundles:[{id:'bundle',catalogId:3,name:'Fixture package',price:10,inputs:[],outputs:[]}],addons:[],workDate:'2026-09-10',accountNote:'',contentNote:'Creative direction',contentReferences:['https://example.com/reference']};
+  const invoiceCounterBeforeOrder=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
   const prod=await call(app.production,{action:'create',data:{...scope,documentType:'media_guide'}});
   const order=prod.orders[0];
-  assert.ok(order.id>category.counter);
+  assert.equal(order.id,1,'New work orders start their own sequence');
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,invoiceCounterBeforeOrder,'Creating a work order must not reserve an invoice number');
   // Directory writes and uploads run against the in-memory DB and mocked Blob only.
   const adminSession = {...globalThis.documentTestSession};
   const crewData = {category:'model',name:'Stories fixture',phone:'01000000000',profileUrl:'',modelGroup:'stories',modelNationality:'egyptian',hourlyRate:null,dailyRate:null,notes:'',active:true};
@@ -125,11 +127,16 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   assert.equal((await app.database.prepare('SELECT COUNT(*) AS count FROM production_crew_reviews WHERE crew_id=?').bind(person.id).first()).count,1);
   assert.equal((await app.production(request({action:'saveCrew',id:person.id,data:crewData}))).status,404);
   const options=[{id:'location',type:'location',name:'Fixture studio',price:0,billingMode:'included'}];
-  // A manual invoice in between must not consume this work order's reserved number.
+  // Several manual invoices can be created while the work order waits for conversion.
   state=await call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}});
   const manual=state.documents[0];
   const manualNotices=await assertDocumentCreated(manual,'Original Author');
   assert.notEqual(Number(manual.generatedCode.match(/(\d+)$/)[1]),order.id);
+  const interveningInvoices=[manual];
+  for(let i=0;i<2;i++){
+    const createdState=await call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}});
+    interveningInvoices.push(createdState.documents[0]);
+  }
   globalThis.documentTestSession={...globalThis.documentTestSession,userId:102,displayName:'Approving Manager'};
   assert.equal(order.status,'pending_production');
   assert.equal(order.contentNote,'Creative direction');
@@ -142,14 +149,16 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:false,roleLabel:'Production Manager'};
   assert.equal((await app.production(request({action:'convertInvoice',id:order.id}))).status,403);
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:true,roleLabel:'Administrator'};
-  await call(app.production,{action:'convertInvoice',id:order.id});
-  await call(app.production,{action:'convertInvoice',id:order.id});
+  const beforeWorkOrderConversion=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
   await Promise.all(Array.from({length:3},()=>call(app.production,{action:'convertInvoice',id:order.id})));
+  await call(app.production,{action:'convertInvoice',id:order.id});
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeWorkOrderConversion+1,'Concurrent first conversions and repeats must allocate exactly one invoice serial');
   state=await app.state(new Request('https://fixture.test/api/state')).then(r=>r.json());
   const linked=state.documents.find(d=>d.productionWorkOrderId===order.id);
   const clientPart = (client.companyName || client.name).trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT';
-  assert.equal(linked.generatedCode, `${clientPart}-MG${order.code.slice(3)}`);
-  assert.equal(Number(linked.generatedCode.match(/(\d+)$/)[1]), order.id);
+  assert.equal(linked.generatedCode, `${clientPart}-MG${String(beforeWorkOrderConversion+1).padStart(4,'0')}`);
+  assert.ok(interveningInvoices.every(doc=>Number(doc.generatedCode.match(/(\d+)$/)[1])<Number(linked.generatedCode.match(/(\d+)$/)[1])),'The converted invoice follows every invoice created while its work order was waiting');
+  assert.equal((await app.database.prepare('SELECT id FROM production_work_orders WHERE id=?').bind(order.id).first()).id,order.id,'Conversion must not renumber the work order');
   assert.equal(linked.createdByName,'Approving Manager');
   assert.equal(linked.createdByUserId,102);
   const linkedNotices=await assertDocumentCreated(linked,'Approving Manager');
@@ -167,6 +176,48 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   const count=await app.database.prepare('SELECT COUNT(*) AS total FROM documents WHERE production_work_order_id=?').bind(order.id).first();
   assert.equal(count.total,1);
   assert.deepEqual(await documentNotices(linked.id),linkedNotices,'Editing a work order and syncing its invoice must not send another creation alert');
+  // Different work orders and an ordinary invoice can be converted/created at once
+  // without reserving old numbers, duplicating codes, or consuming extra serials.
+  const beforeParallelOrders=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
+  const knownOrderIds=new Set((await app.database.prepare('SELECT id FROM production_work_orders').all()).results.map(row=>row.id));
+  const parallelOrderIds=[];
+  for(let i=0;i<2;i++){
+    const created=await call(app.production,{action:'create',data:{...scope,documentType:'media_guide'}});
+    const next=created.orders.find(item=>!knownOrderIds.has(item.id));
+    assert.ok(next);knownOrderIds.add(next.id);parallelOrderIds.push(next.id);
+    await call(app.production,{action:'complete',id:next.id,data:{callTime:'13:00',options,productionNote:''}});
+  }
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeParallelOrders);
+  const knownDocumentIds=new Set((await app.database.prepare('SELECT id FROM documents').all()).results.map(row=>row.id));
+  await Promise.all([
+    ...parallelOrderIds.map(id=>call(app.production,{action:'convertInvoice',id})),
+    call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}}),
+  ]);
+  const parallelDocuments=(await app.database.prepare('SELECT id,generated_code AS code,production_work_order_id AS orderId FROM documents').all()).results.filter(row=>!knownDocumentIds.has(row.id));
+  assert.equal(parallelDocuments.length,3);
+  assert.deepEqual(parallelDocuments.map(row=>Number(row.code.match(/(\d+)$/)[1])).sort((a,b)=>a-b),[1,2,3].map(offset=>beforeParallelOrders+offset));
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeParallelOrders+3);
+  assert.ok(parallelOrderIds.every(id=>parallelDocuments.filter(row=>row.orderId===id).length===1));
+  // Conversion always follows the current invoice high-water mark, even when a
+  // deleted older invoice number is available for ordinary invoice creation.
+  const olderInvoice=interveningInvoices[1];
+  const olderSerial=Number(olderInvoice.generatedCode.match(/(\d+)$/)[1]);
+  await call(app.save,{action:'deleteDocument',id:olderInvoice.id});
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,olderSerial).first());
+  const orderAfterDeletion=(await call(app.production,{action:'create',data:{...scope,documentType:'media_guide'}})).orders.find(item=>!knownOrderIds.has(item.id));
+  assert.ok(orderAfterDeletion);
+  await call(app.production,{action:'complete',id:orderAfterDeletion.id,data:{callTime:'13:00',options,productionNote:''}});
+  const currentCounter=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
+  assert.ok(olderSerial<currentCounter);
+  await Promise.all(Array.from({length:3},()=>call(app.production,{action:'convertInvoice',id:orderAfterDeletion.id})));
+  const latestConverted=await app.database.prepare('SELECT generated_code AS code FROM documents WHERE production_work_order_id=?').bind(orderAfterDeletion.id).first();
+  assert.equal(Number(latestConverted.code.match(/(\d+)$/)[1]),currentCounter+1,'Conversion must not reuse an older deleted invoice number');
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,olderSerial).first(),'Conversion leaves the older reuse slot for ordinary invoice creation');
+  await call(app.production,{action:'convertInvoice',id:orderAfterDeletion.id});
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,currentCounter+1,'Repeated conversion does not consume another number');
+  const ordinaryReuse=(await call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}})).documents.find(item=>item.generatedCode===olderInvoice.generatedCode);
+  assert.ok(ordinaryReuse&&ordinaryReuse.id!==olderInvoice.id,'Ordinary invoice creation retains its existing deletion/reuse policy');
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,currentCounter+1);
   // Recover the known sender of legacy shared deliveries without closing teammates' work.
   for (const [name,value] of [['assigned_users_json','[]'],['submitted_by_name',''],['submission_method','link'],['submission_notes','']]) {
     await app.database.prepare("ALTER TABLE agency_tasks ADD COLUMN " + name + " TEXT NOT NULL DEFAULT '" + value + "'").run();
@@ -252,13 +303,15 @@ test('new work orders reserve matching invoice numbers; creators survive edits a
   await call(app.save,{action:'deleteDocument',id:reusedDoc.id});
   globalThis.documentTestSession=null;
   assert.equal((await app.pdf(request({}),{params:Promise.resolve({id:String(linked.id)})})).status,401);
+  const invoiceCounterBeforeReservations=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
   const reserved=await Promise.all(Array.from({length:6},()=>app.reserveWorkOrderNumber()));
   assert.equal(new Set(reserved).size,6);
-  assert.ok(reserved.includes(Number(manual.generatedCode.match(/(\d+)$/)[1])));
   assert.ok(reserved.every(n=>n>order.id));
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,invoiceCounterBeforeReservations);
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,Number(manual.generatedCode.match(/(\d+)$/)[1])).first(),'Work-order reservations must leave deleted invoice numbers available for invoices');
   globalThis.documentTestSession=adminSession;
   await call(app.save,{action:'deleteDocument',id:linked.id});
-  assert.equal(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,order.id).first(),null);
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=99').bind(category.id).first());
   await call(app.production,{action:'delete',id:order.id});
   assert.equal(await app.reserveWorkOrderNumber(),order.id);
   globalThis.documentTestSession=adminSession;

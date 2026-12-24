@@ -1,6 +1,6 @@
 import { archiveStatement } from '../../lib/trash';
 import { ensureProductionDatabase } from "../../lib/production-schema";
-import { reserveWorkOrderNumber, releaseDocumentSerial } from "../../lib/document-metadata";
+import { reserveWorkOrderNumber, releaseWorkOrderNumber } from "../../lib/document-metadata";
 import { z } from "zod";
 import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
@@ -533,27 +533,38 @@ async function ensureDraftInvoice(input: DraftInvoiceInput) {
     return existing;
   }
 
-  const category = await database.prepare(`UPDATE categories SET counter = MAX(counter, ?), updated_at = CURRENT_TIMESTAMP
-    WHERE LOWER(TRIM(name)) = 'media guide' RETURNING id, prefix, counter`)
-    .bind(input.workOrderId).first<{ id: number; prefix: string; counter: number }>();
+  const category = await database.prepare("SELECT id FROM categories WHERE LOWER(TRIM(name)) = 'media guide'")
+    .first<{ id: number }>();
   if (!category) throw new Error("The Media Guide category is required before a draft invoice can be created.");
   const settings = await database.prepare("SELECT prepared_by AS preparedBy, default_payment_terms AS paymentTerms FROM settings WHERE id = 1")
     .first<{ preparedBy: string; paymentTerms: string }>();
   const clientPart = input.scope.client.name.trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, "-").replace(/^-|-$/g, "") || "CLIENT";
-  const generatedCode = `${clientPart}-${category.prefix}${String(input.workOrderId).padStart(4, "0")}`;
-
-  const inserted = await database.prepare(`INSERT OR IGNORE INTO documents
-    (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project,
-      status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, production_work_order_id, created_by_user_id, created_by_name)
-    VALUES ('invoice', ?, ?, ?, ?, ?, '', ?, 'EGP', ?, 'Draft', ?, ?, 0, 0, ?, ?, ?, '', ?, ?, ?)`)
-    .bind(companyKey, generatedCode,
-      input.clientId, category.id, input.workDate,
-      settings?.preparedBy || "Finance Department", `Media Guide · ${codeFor(input.workOrderId)}`,
-      JSON.stringify(content.items), content.subtotal, content.subtotal, settings?.paymentTerms || "", content.notes, input.workOrderId, input.createdByUserId, input.createdByName).run();
+  // Converted invoices always follow the current counter, even if an older
+  // deleted invoice number is reusable. Allocate and insert in one transaction
+  // so repeated conversions cannot consume another number or notify twice.
+  const results = await database.batch([
+    database.prepare(`UPDATE categories SET counter = counter + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND EXISTS (SELECT 1 FROM production_work_orders WHERE id = ?)
+        AND NOT EXISTS (SELECT 1 FROM documents WHERE production_work_order_id = ?)`)
+      .bind(category.id, input.workOrderId, input.workOrderId),
+    database.prepare(`INSERT INTO documents
+      (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project,
+        status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, production_work_order_id, created_by_user_id, created_by_name)
+      SELECT 'invoice', ?, ? || '-' || c.prefix || printf('%04d', c.counter),
+        ?, c.id, ?, '', ?, 'EGP', ?, 'Draft', ?, ?, 0, 0, ?, ?, ?, '', ?, ?, ?
+      FROM categories c WHERE c.id = ?
+        AND EXISTS (SELECT 1 FROM production_work_orders WHERE id = ?)
+        AND NOT EXISTS (SELECT 1 FROM documents WHERE production_work_order_id = ?)`)
+      .bind(companyKey, clientPart, input.clientId, input.workDate,
+        settings?.preparedBy || "Finance Department", `Media Guide · ${codeFor(input.workOrderId)}`,
+        JSON.stringify(content.items), content.subtotal, content.subtotal, settings?.paymentTerms || "", content.notes,
+        input.workOrderId, input.createdByUserId, input.createdByName, category.id, input.workOrderId, input.workOrderId),
+  ]);
   const created = await database.prepare("SELECT id, generated_code AS generatedCode FROM documents WHERE production_work_order_id = ?")
     .bind(input.workOrderId).first<{ id: number; generatedCode: string }>();
   if (!created) throw new Error("The work order was approved, but its draft invoice could not be created.");
-  if (inserted.meta.changes === 1) await notifyDocumentCreated(created.id);
+  if (results[1].rowsAffected === 1) await notifyDocumentCreated(created.id);
   return created;
 }
 
@@ -621,7 +632,6 @@ export async function POST(request: Request) {
       if (!session.isAdmin) return accessDenied("Only an administrator can delete production work orders.");
       const existing = await database.prepare("SELECT id FROM production_work_orders WHERE id = ?").bind(payload.id).first<{ id: number }>();
       if (!existing) return Response.json({ error: "Work order not found." }, { status: 404 });
-      const category = await database.prepare("SELECT id FROM categories WHERE LOWER(TRIM(name))='media guide'").first<{id:number}>();
       const hasReviews = await database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='production_crew_reviews'").first();
       await database.batch([
         await archiveStatement("production_work_orders", "id = ?", [payload.id], session),
@@ -630,7 +640,7 @@ export async function POST(request: Request) {
         database.prepare("UPDATE documents SET production_work_order_id = NULL WHERE production_work_order_id = ?").bind(payload.id),
         database.prepare("DELETE FROM production_work_order_events WHERE work_order_id = ?").bind(payload.id),
         database.prepare("DELETE FROM production_work_orders WHERE id = ?").bind(payload.id),
-        ...(category ? [releaseDocumentSerial(category.id, payload.id)] : []),
+        releaseWorkOrderNumber(payload.id),
       ]);
     } else if (payload.action === "create") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create and submit a work order.");
