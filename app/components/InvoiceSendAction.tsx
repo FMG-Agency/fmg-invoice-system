@@ -33,6 +33,6 @@ export function InvoiceSendAction({ document, disabled, canSend, onSend, onError
         {sending ? <LoaderCircle size={16} className={styles.spin} aria-hidden="true" /> : <Send size={16} aria-hidden="true" />}{sending ? "Sending…" : "Send To"}
       </button> : <span className={styles.pending}>Not sent to account</span>}
     <small>{name}</small>
-    {!document.ledgerPosted && <span className={styles.hint}>{document.ledgerExcluded ? "Excluded from imported balances" : "Adds this invoice as a debit"}</span>}
+    {!document.ledgerPosted && <span className={styles.hint}>{!canSend ? "Only an administrator can send invoices" : document.ledgerExcluded ? "Excluded from imported balances" : "Adds this invoice as a debit"}</span>}
   </div>;
 }

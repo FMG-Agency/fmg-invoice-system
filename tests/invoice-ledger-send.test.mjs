@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 test('Send To explicitly posts one invoice debit, preserves receipts and blocks stale or unauthorized sends',async()=>{
   process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
   await mkdir('work',{recursive:true});
-  await build({stdin:{contents:"export {GET,POST} from './app/api/state/route'; export {database} from './app/lib/database'; export {getClientLedgerState,mutateClientLedger} from './app/lib/client-ledger'; export {archiveStatement,restoreTrash} from './app/lib/trash';",resolveDir:process.cwd()},outfile:'work/invoice-ledger-send-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){
+  await build({stdin:{contents:"export {GET,POST} from './app/api/state/route'; export {database} from './app/lib/database'; export {getClientLedgerState,mutateClientLedger} from './app/lib/client-ledger'; export {reconcileInvoicePaymentStatement} from './app/lib/invoice-payments'; export {archiveStatement,restoreTrash} from './app/lib/trash';",resolveDir:process.cwd()},outfile:'work/invoice-ledger-send-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){
     b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'fixture'}));
     b.onResolve({filter:/document-notices$/},()=>({path:'notice',namespace:'fixture'}));
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
@@ -37,9 +37,12 @@ test('Send To explicitly posts one invoice debit, preserves receipts and blocks 
   assert.equal(forgedPaid.status,'Draft');assert.equal((await db.prepare('SELECT COUNT(*) n FROM client_financial_transactions').first()).n,0);
   for(const status of ['Sent','Approved','Paid','Rejected','Draft','Partially paid'])assert.equal((await post({action:'setDocumentStatus',id:invoice.id,status,paidAmount:100})).status,400);
 
-  for(const session of [null,{...admin,preview:true},{...admin,clientId:client.id},{...admin,isAdmin:false,permissions:['finance']},{...admin,isAdmin:false,permissions:['quotations']}]){
+  const invoiceBeforeDenied=await db.prepare('SELECT * FROM documents WHERE id=?').bind(invoice.id).first();
+  for(const session of [null,{...admin,preview:true},{...admin,clientId:client.id},{...admin,isAdmin:false,permissions:['finance']},{...admin,isAdmin:false,permissions:['quotations']},{...admin,isAdmin:false,roleLabel:'Account Manager',permissions:['invoices']},{...admin,isAdmin:false,roleLabel:'Operation Manager',permissions:['invoices','all_data','finance']},{...admin,isAdmin:false,permissions:['invoices','all_data','finance','users']}]){
     globalThis.sendInvoiceSession=session;
     assert.equal((await post(send(invoice))).status,session===null?401:403);
+    assert.deepEqual(await db.prepare('SELECT * FROM documents WHERE id=?').bind(invoice.id).first(),invoiceBeforeDenied);
+    assert.equal((await ledger()).entries.filter(e=>e.source==='invoice').length,0);
   }
   globalThis.sendInvoiceSession=admin;
   assert.equal((await post(send(invoice),{origin:'https://other.invalid'})).status,403);
@@ -50,7 +53,6 @@ test('Send To explicitly posts one invoice debit, preserves receipts and blocks 
   assert.equal((await find(quote.id)).status,'Approved','Quotation workflow is unchanged');
 
   const beforeCount=(await db.prepare('SELECT COUNT(*) n FROM documents').first()).n;
-  globalThis.sendInvoiceSession={...admin,isAdmin:false,roleLabel:'Account Manager',permissions:['invoices']};
   const simultaneous=await Promise.all([post(send(invoice)),post(send(invoice)),post(send(invoice))]);
   assert.deepEqual(simultaneous.map(r=>r.status),[200,200,200]);
   globalThis.sendInvoiceSession=admin;
@@ -133,4 +135,31 @@ test('Send To explicitly posts one invoice debit, preserves receipts and blocks 
   await app.restoreTrash(trash.id);
   assert.equal((await ledger()).entries.filter(e=>e.source==='invoice'&&e.documentId===removed.id).length,1,'Restoration restores exactly one existing debit');
   await ok(send(removed));assert.equal((await ledger()).entries.filter(e=>e.source==='invoice'&&e.documentId===removed.id).length,1);
+
+  const staff={...admin,isAdmin:false,roleLabel:'Account Manager',permissions:['invoices']};
+  globalThis.sendInvoiceSession=staff;
+  const staffInvoice=await create({project:'Created by invoice staff'});
+  assert.equal(staffInvoice.status,'Draft');assert.equal(staffInvoice.ledgerPosted,false);
+  await ok({action:'saveDocument',data:{...base,id:staffInvoice.id,project:'Edited by invoice staff',status:'Approved'}});
+  assert.equal((await find(staffInvoice.id)).project,'Edited by invoice staff');assert.equal((await find(staffInvoice.id)).ledgerPosted,false);
+  assert.equal((await post(send(await find(staffInvoice.id)))).status,403,'Invoice creation/edit permission does not grant Send To');
+
+  const financeUser={...staff,roleLabel:'Finance',permissions:['finance']};
+  const beforeReceipt=await db.prepare('SELECT * FROM documents WHERE id=?').bind(staffInvoice.id).first();
+  await assert.rejects(()=>app.mutateClientLedger({...movement,requestId:crypto.randomUUID(),documentId:staffInvoice.id,amountCents:100000,reference:'receipt-before-send'},financeUser),/sent or approved invoice/);
+  // Existing receipts can also be restored or imported; reconciliation must
+  // preserve the posting boundary even when a receipt already exists.
+  await db.prepare("INSERT INTO client_financial_transactions(client_id,document_id,type,amount,currency,transaction_date,payment_method,source_key,created_by) VALUES(?,?,'payment',1000,'EGP','2026-12-23','Cash','pending-receipt-fixture',1)").bind(client.id,staffInvoice.id).run();
+  await app.reconcileInvoicePaymentStatement(staffInvoice.id).run();
+  assert.deepEqual(await db.prepare('SELECT * FROM documents WHERE id=?').bind(staffInvoice.id).first(),beforeReceipt,'A receipt must not silently post or change the draft invoice');
+  assert.equal((await ledger()).entries.filter(e=>e.source==='invoice'&&e.documentId===staffInvoice.id).length,0);
+  const receipt=(await db.prepare('SELECT * FROM client_financial_transactions WHERE document_id=?').bind(staffInvoice.id).all()).results;
+  assert.equal(receipt.length,1);assert.equal(receipt[0].amount,1000);
+  const ready=await find(staffInvoice.id);assert.equal(ready.paid,1000);assert.equal(ready.remaining,0);assert.equal(ready.ledgerPosted,false);
+  assert.equal((await post(send(ready))).status,403,'Recording payment still does not grant staff permission to post');
+  globalThis.sendInvoiceSession=admin;
+  await ok(send(ready));
+  const sent=await find(staffInvoice.id);assert.equal(sent.ledgerPosted,true);assert.equal(sent.status,'Paid');assert.equal(sent.paid,1000);
+  assert.equal((await ledger()).entries.filter(e=>e.source==='invoice'&&e.documentId===staffInvoice.id).length,1);
+  assert.deepEqual((await db.prepare('SELECT * FROM client_financial_transactions WHERE document_id=?').bind(staffInvoice.id).all()).results,receipt,'Explicit Send To retains the existing receipt without duplication');
 });

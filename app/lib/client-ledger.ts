@@ -204,6 +204,7 @@ export async function sendInvoiceToLedger(documentId: number, version: string, c
     guard(`EXISTS(SELECT 1 FROM documents d JOIN clients c ON c.id=d.client_id WHERE d.id=? AND d.type='invoice' AND d.created_at=? AND d.generated_code=? AND d.client_id=? AND d.currency=? AND d.date=? AND d.total=? AND (${sql.version}=? OR ${sql.posted}))`,documentId,expected.createdAt,expected.code,expected.clientId,expected.currency,expected.date,expected.total,version),
     database.prepare("DELETE FROM client_ledger_invoice_exclusions WHERE document_id=? AND document_created_at=?").bind(documentId,expected.createdAt),
     database.prepare("UPDATE documents SET status=CASE WHEN status IN ('Paid','Partially paid') THEN status ELSE 'Sent' END,updated_at=CASE WHEN status IN ('Sent','Approved','Paid','Partially paid') THEN updated_at ELSE CURRENT_TIMESTAMP END WHERE id=? AND type='invoice'").bind(documentId),
+    reconcileInvoicePaymentStatement(documentId),
   ]);
 }
 const settledSql = `(SELECT COALESCE(SUM(CASE WHEN type IN ('payment','credit') THEN CAST(ROUND(amount*100) AS INTEGER) WHEN type='refund' THEN -CAST(ROUND(amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=documents.id)`;

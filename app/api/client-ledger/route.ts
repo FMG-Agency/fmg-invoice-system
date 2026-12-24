@@ -1,6 +1,7 @@
 import { getSession, requirePermission } from '../../lib/auth-server';
 import { ClientLedgerError, clientLedgerAction, clientLedgerQuery, getClientLedgerState, mutateClientLedger } from '../../lib/client-ledger';
 import { z } from 'zod';
+import { monthlyFeeSummary } from '../../lib/monthly-fee-invoices';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -27,7 +28,8 @@ export async function GET(request: Request) {
   try {
     const auth = await access(request);
     if (auth instanceof Response) return auth;
-    return Response.json(await getClientLedgerState(query(request)),{headers:{'Cache-Control':'no-store'}});
+    const state=await getClientLedgerState(query(request));
+    return Response.json({...state,canManageInvoicePosting:auth.isAdmin && !auth.preview,monthlyBilling:await monthlyFeeSummary(state.accounts)},{headers:{'Cache-Control':'no-store'}});
   } catch (error) { return failure(error); }
 }
 export async function POST(request: Request) {
@@ -38,7 +40,10 @@ export async function POST(request: Request) {
     const origin = request.headers.get('origin');
     if (origin && origin !== new URL(request.url).origin) return Response.json({error:'Invalid request origin.'},{status:403});
     const selected = query(request);
-    await mutateClientLedger(clientLedgerAction.parse(await request.json()),auth);
-    return Response.json(await getClientLedgerState(selected),{headers:{'Cache-Control':'no-store'}});
+    const action=clientLedgerAction.parse(await request.json());
+    if(action.action==='includeInvoice' && !auth.isAdmin) return Response.json({error:'Only an administrator can change invoice posting.'},{status:403});
+    await mutateClientLedger(action,auth);
+    const state=await getClientLedgerState(selected);
+    return Response.json({...state,canManageInvoicePosting:auth.isAdmin && !auth.preview,monthlyBilling:await monthlyFeeSummary(state.accounts)},{headers:{'Cache-Control':'no-store'}});
   } catch (error) { return failure(error); }
 }

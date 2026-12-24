@@ -222,7 +222,25 @@ test('client ledger preserves signed imported history, isolates periods/currenci
     assert.equal(february.openingEntry.version,'0');
     assert.equal((await get({year:'2028',clientId:'3'})).data.accounts.find(a=>a.clientId===3).openingCents,2500);
     const before = (await get({clientId:'1'})).data.accounts.find(a=>a.clientId===1).balanceCents;
+    const invoiceSnapshot=(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results;
+    const exclusionsSnapshot=(await db.prepare('SELECT * FROM client_ledger_invoice_exclusions ORDER BY document_id').all()).results;
+    globalThis.ledgerSession={...admin,isAdmin:false,permissions:['finance','invoices','all_data']};
+    const financeView=await get({clientId:'1'});
+    assert.equal(financeView.status,200);assert.equal(financeView.data.canManageInvoicePosting,false);
+    for(const include of [true,false]){
+      const denied=await post({action:'includeInvoice',id:1,include});
+      assert.equal(denied.status,403);assert.match(denied.data.error,/administrator/);
+      assert.deepEqual((await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,invoiceSnapshot);
+      assert.deepEqual((await db.prepare('SELECT * FROM client_ledger_invoice_exclusions ORDER BY document_id').all()).results,exclusionsSnapshot);
+      assert.equal((await get({clientId:'1'})).data.accounts.find(a=>a.clientId===1).balanceCents,before);
+    }
+    globalThis.ledgerSession={...admin,preview:true};
+    assert.equal((await get({clientId:'1'})).data.canManageInvoicePosting,false);
+    assert.equal((await post({action:'includeInvoice',id:1,include:true})).status,403);
+    globalThis.ledgerSession=admin;
+    assert.equal((await get({clientId:'1'})).data.canManageInvoicePosting,true);
     const included = await post({action:'includeInvoice',id:1,include:true});
+    assert.equal(included.status,200);assert.equal(included.data.canManageInvoicePosting,true);
     assert.equal(included.data.accounts.find(a=>a.clientId===1).balanceCents,before+8000);
     assert.equal((await post({action:'includeInvoice',id:1,include:false})).data.accounts.find(a=>a.clientId===1).balanceCents,before);
   });

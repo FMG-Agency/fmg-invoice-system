@@ -23,6 +23,11 @@ export type ClientLedgerInvoice = {
 };
 export type ClientLedgerPlan = {clientId:number;year:number;month:number;amountCents:number;status:'planned'|'confirmed'|'paused';notes:string;version:string};
 export type ClientLedgerState = {
+  canManageInvoicePosting?:boolean;
+  monthlyBilling?:{
+    startDate:string;eligibleClients:number;monthlyTotalCents:number;nextDueDate:string;nextDueCount:number;nextDueTotalCents:number;
+    recent:{clientId:number;serviceMonth:string;dueDate:string;documentId:number;code:string;outcome:string;available:number}[];
+  };
   year:number;month:number|null;currency:string;currencies:string[];clientId:number|null;
   accounts:ClientLedgerAccount[];entries:ClientLedgerEntry[];openingEntry:ClientLedgerEntry|null;invoices:ClientLedgerInvoice[];plans:ClientLedgerPlan[];
   totals:{openingCents:number;debitCents:number;creditCents:number;balanceCents:number;dueCents:number;advanceCents:number;annualPlanCents:number;selectedPlanCents:number};

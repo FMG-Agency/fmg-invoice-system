@@ -22,5 +22,6 @@ test('invoice archive uses account posting rather than invoice lifecycle labels,
   const posted=render({...doc,ledgerPosted:true});
   assert.match(posted,/In client account/);assert.doesNotMatch(posted,/<button/);
   assert.doesNotMatch(render(doc,false),/<button/,'Read-only invoice viewers cannot send');
+  assert.match(render(doc,false),/Only an administrator can send invoices/);
   assert.match(render(doc,true,true),/disabled=""/,'An in-flight mutation disables Send To');
 });

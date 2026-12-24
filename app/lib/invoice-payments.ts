@@ -6,7 +6,9 @@ export function invoicePaymentDate() {
 
 export function reconcileInvoicePaymentStatement(documentId:number) {
   const settled = `(SELECT COALESCE(SUM(CASE WHEN type IN ('payment','credit') THEN CAST(ROUND(amount*100) AS INTEGER) WHEN type='refund' THEN -CAST(ROUND(amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=documents.id)`;
-  return database.prepare(`UPDATE documents SET status=CASE WHEN ${settled}>=CAST(ROUND(total*100) AS INTEGER) AND total>0 THEN 'Paid' WHEN ${settled}>0 THEN 'Partially paid' WHEN status IN ('Paid','Partially paid') THEN 'Sent' ELSE status END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND type='invoice'`).bind(documentId);
+  // Recording a receipt cannot post a draft invoice; only an explicit Send To
+  // can create its client-account debit. Reconcile invoices already sent.
+  return database.prepare(`UPDATE documents SET status=CASE WHEN ${settled}>=CAST(ROUND(total*100) AS INTEGER) AND total>0 THEN 'Paid' WHEN ${settled}>0 THEN 'Partially paid' WHEN status IN ('Paid','Partially paid') THEN 'Sent' ELSE status END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND type='invoice' AND status IN ('Sent','Approved','Paid','Partially paid')`).bind(documentId);
 }
 
 export function invoicePaymentSummary(total:number,status:string,paid:number,credited=0,refunded=0) {

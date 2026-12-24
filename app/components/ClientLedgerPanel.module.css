@@ -64,6 +64,9 @@
 .panelTabs > button > span { min-width: 21px; padding: 1px 5px; border-radius: 6px; background: var(--surface-2); font-size: 10px; }
 .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 20px 20px 12px; }
 .filters > select { max-width: 240px; }
+.sortControl { min-width: 210px; display: grid; gap: 5px; }
+.sortControl > span { color: var(--muted); font-size: 10px; font-weight: 700; }
+.sortControl select { max-width: 100%; font-size: 12px; }
 .search { display: flex; align-items: center; gap: 9px; flex: 1 1 250px; min-width: 150px; border: 1px solid var(--line-strong, var(--line)); border-radius: 10px; padding-inline: 12px; color: var(--muted); background: var(--surface); }
 .search input { width: 100%; border: none; padding: 11px 0; background: transparent; }
 .statusTabs { display: flex; flex-wrap: wrap; gap: 7px; padding: 0 20px 15px; }
@@ -72,6 +75,57 @@
 .statusTabs > button.selectedStatus { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .resultCaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px 15px; margin: 0 20px 14px; color: var(--muted); font-size: 11px; }
 .resultCaption strong { color: var(--ink); font-size: 13px; }
+.monthlyInvoiceNotice { min-width: 0; padding: 17px 19px; border: 1px solid var(--line); border-inline-start: 4px solid var(--yellow); border-radius: 14px; background: var(--surface); display: flex; align-items: flex-start; gap: 13px; }
+.monthlyInvoiceNotice > svg { flex-shrink: 0; margin-top: 2px; color: var(--yellow-ink); }
+.monthlyInvoiceNotice > div { min-width: 0; flex: 1; }
+.monthlyInvoiceNotice strong { display: block; margin-bottom: 4px; font-size: 14px; }
+.monthlyInvoiceNotice p { color: var(--ink); font-size: 12px; line-height: 1.8; }
+.monthlyInvoiceNotice small { display: block; margin-top: 6px; line-height: 1.7; }
+.billingMetrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 17px; }
+.billingMetrics > article { padding: 13px 15px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); min-width: 0; }
+.billingMetrics > article:first-child { border-color: color-mix(in srgb, var(--yellow) 35%, var(--line)); background: color-mix(in srgb, var(--yellow) 5%, var(--surface)); }
+.billingMetrics > article > span { font-size: 10px; color: var(--muted); }
+.billingMetrics > article > strong { margin: 6px 0; font-size: 17px; }
+.billingMetrics p { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+.billingMetrics .amount { color: var(--ink); font-size: 12px; }
+.billingRecent { margin-top: 15px; border-top: 1px solid var(--line); padding-top: 12px; }
+.billingRecent summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 11px; font-weight: 700; }
+.billingRecent summary > span { background: var(--surface-2); border-radius: 6px; padding: 1px 6px; font-size: 10px; }
+.billingRecent > div { display: grid; gap: 8px; max-height: 320px; overflow-y: auto; margin-top: 11px; }
+.billingRecent article { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.billingRecent article > div { min-width: 0; }
+.billingRecent article strong { font-size: 12px; overflow-wrap: anywhere; }
+.billingRecent article small { font-size: 9px; margin-top: 3px; overflow-wrap: anywhere; }
+.billingRecent article > button { font-size: 10px; min-height: 33px; padding: 7px 10px; }
+.createdMonthlyInvoice, .existingMonthlyInvoice { padding: 3px 7px; border-radius: 6px; font-size: 9px; line-height: 1.6; display: inline-block; }
+.createdMonthlyInvoice { background: color-mix(in srgb, #2fb774 10%, var(--surface)); color: #168352; }
+.existingMonthlyInvoice { background: var(--surface-2); color: var(--muted); }
+.paymentScheduleOverview { margin: 5px 20px 20px; padding: 17px; border: 1px solid var(--line); border-radius: 15px; background: color-mix(in srgb, var(--surface-2) 55%, var(--surface)); }
+.paymentScheduleHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 15px; }
+.paymentScheduleHeading > div > small { color: var(--yellow-ink); font-size: 8px; font-weight: 850; letter-spacing: 1.2px; }
+.paymentScheduleHeading h3 { margin-top: 3px; font-size: 16px; }
+.paymentScheduleHeading p { max-width: 460px; font-size: 11px; line-height: 1.8; color: var(--muted); }
+.paymentScheduleCards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.paymentScheduleCards > article { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); display: grid; gap: 15px; }
+.paymentScheduleCards > article.advanceScheduleCard { border-color: color-mix(in srgb, var(--yellow) 45%, var(--line)); background: color-mix(in srgb, var(--yellow) 6%, var(--surface)); }
+.paymentScheduleCards header { display: flex; align-items: center; gap: 10px; }
+.paymentScheduleCards header > span { width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 11px; background: var(--surface-2); color: var(--ink); font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.advanceScheduleCard header > span { background: var(--yellow); color: #111; }
+.paymentScheduleCards header > div { min-width: 0; display: grid; gap: 3px; }
+.paymentScheduleCards header strong { font-size: 12px; }
+.paymentScheduleCards header small { font-size: 9px; line-height: 1.6; }
+.paymentScheduleCards footer { padding-top: 11px; border-top: 1px solid var(--line); display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.paymentScheduleCards footer > span { color: var(--muted); font-size: 10px; }
+.paymentScheduleCards footer > span b { color: var(--ink); font-size: 14px; }
+.paymentScheduleCards footer > div { display: grid; gap: 3px; text-align: left; }
+.paymentScheduleCards footer > div > small { font-size: 8px; }
+.paymentScheduleCards .amount { font-size: 14px; }
+.paymentDayCell { min-width: 150px; display: grid; justify-items: start; gap: 6px; }
+.paymentDayCell > small { font-size: 10px; color: var(--muted); line-height: 1.5; }
+.paymentDayBadge, .advanceDay { padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--ink); display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.advanceDay { border-color: color-mix(in srgb, var(--yellow) 45%, var(--line)); background: color-mix(in srgb, var(--yellow) 11%, var(--surface)); }
+.advanceDay svg { color: var(--yellow-ink); }
+.scheduleInputHelp { font-size: 10px !important; font-weight: 400; line-height: 1.65; }
 .tableScroll { max-width: 100%; max-height: 590px; overflow: auto; scrollbar-width: auto; scrollbar-color: var(--muted) var(--surface-2); overscroll-behavior-x: contain; }
 .tableScroll::-webkit-scrollbar { width: 12px; height: 12px; }
 .tableScroll::-webkit-scrollbar-track { background: var(--surface-2); }
@@ -88,6 +142,13 @@
 .accountTable tbody tr:hover td, .statementTable tbody tr:hover td { background:color-mix(in srgb,var(--yellow) 4%,var(--surface)); }
 .accountTable th:first-child, .accountTable td:first-child { position:sticky; inset-inline-start:0; z-index:1; background:var(--surface); border-inline-end-color:var(--line-strong,var(--line)); min-width:170px; }
 .accountTable thead th:first-child { z-index:3; background:var(--surface-2); }
+.accountTable .paymentGroupRow th { position: static; min-width: 0; padding: 11px 14px; border-top: 1px solid var(--line-strong, var(--line)); background: color-mix(in srgb, var(--yellow) 7%, var(--surface)); }
+.paymentGroupRow th > div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 25px; }
+.paymentGroupRow th > div > span { display: inline-flex; align-items: center; gap: 8px; }
+.paymentGroupRow svg { color: var(--yellow-ink); }
+.paymentGroupRow strong { font-size: 12px; }
+.paymentGroupRow small { font-size: 10px; font-weight: 400; }
+.paymentGroupRow .amount { font-size: 12px; }
 .tableScroll td > strong, .tableScroll td > small, .tableScroll tbody th > strong, .tableScroll tbody th > small { display: block; }
 .tableScroll td > small, .tableScroll tbody th > small { margin-top: 4px; font-weight: 400; }
 .tableScroll tfoot th, .tableScroll tfoot td { background: color-mix(in srgb, var(--yellow) 9%, var(--surface)); border-top: 1px solid var(--line-strong, var(--line)); border-bottom: 0; }
@@ -207,6 +268,27 @@
   .filters { padding: 14px 13px 11px; gap: 8px; } .search { flex-basis: 100%; }
   .filters > select { flex: 1; width: 100%; max-width: none; font-size: 11px; }
   .filters > button { font-size: 11px; min-width:125px; }
+  .sortControl { flex: 1 1 100%; min-width: 0; }
+  .sortControl select { width: 100%; font-size: 12px; }
+  .monthlyInvoiceNotice { padding: 14px; gap: 10px; }
+  .monthlyInvoiceNotice strong { font-size: 13px; }
+  .monthlyInvoiceNotice p { font-size: 11px; }
+  .monthlyInvoiceNotice small { font-size: 10px; }
+  .billingMetrics { grid-template-columns: 1fr; gap: 8px; margin-top: 13px; }
+  .billingMetrics > article { padding: 12px; }
+  .billingMetrics > article > strong { font-size: 15px; }
+  .billingRecent article { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .billingRecent article > button { width: 100%; }
+  .paymentScheduleOverview { margin: 3px 13px 16px; padding: 12px; }
+  .paymentScheduleCards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .paymentScheduleCards > article { padding: 10px; gap: 11px; }
+  .paymentScheduleCards header { gap: 7px; align-items: flex-start; }
+  .paymentScheduleCards header > span { width: 30px; height: 32px; border-radius: 8px; font-size: 17px; }
+  .paymentScheduleCards header strong { font-size: 11px; }
+  .paymentScheduleCards header small { font-size: 8px; }
+  .paymentScheduleCards footer { align-items: flex-start; flex-direction: column; }
+  .paymentScheduleCards footer > div { text-align: right; }
+  .paymentScheduleCards .amount { font-size: 12px; }
   .statusTabs { padding-inline: 13px; gap: 6px; } .statusTabs > button { min-height: 32px; font-size: 10px; padding: 5px 8px; }
   .resultCaption { margin-inline: 13px; font-size: 10px; }
   .sectionHeading { padding: 18px 14px; gap: 12px; } .sectionHeading h3 { font-size: 18px; }

@@ -474,6 +474,8 @@ export async function POST(request: Request) {
     const payload = actionPayload.parse(await request.json());
     const allowed = (permission: AccessPermission) => canAccess(session.permissions, permission, session.isAdmin);
     if (payload.action === "updateSettings" && !session.isAdmin) return accessDenied();
+    if (payload.action === "sendInvoiceToLedger" && !session.isAdmin)
+      return Response.json({error:"Only an administrator can send an invoice to the client account."},{status:403});
     let requiredPermission: AccessPermission = payload.action === "createClient" || payload.action === "updateClient" || payload.action === "deleteClient"
       ? "clients"
       : payload.action === "createCategory" || payload.action === "updateCategory" || payload.action === "deleteCategory"
