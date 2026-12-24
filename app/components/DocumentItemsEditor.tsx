@@ -23,13 +23,17 @@ function RichCell({text,format,label,onChange,onSelect}:{text:string;format:Cell
  useLayoutEffect(()=>{
   const node=root.current!;const selected=selectionOffsets(node);
   const spans=textRuns(text,format).map(run=>{const span=document.createElement('span');span.textContent=run.text;span.dataset.size=String(run.fontSize);span.dataset.bold=String(run.bold);span.style.fontSize=`${run.fontSize*1.6}px`;span.style.fontWeight=run.bold?'700':'400';return span;});
-  node.replaceChildren(...spans);if(selected)restoreSelection(node,selected.start,selected.end);
+  node.replaceChildren(...spans);
+  // A trailing newline needs a visible empty line for the browser caret. This
+  // placeholder is layout-only and must never become part of the saved text.
+  if(text.endsWith('\n')){const tail=document.createElement('br');tail.dataset.caretTail='true';node.appendChild(tail);}
+  if(selected)restoreSelection(node,selected.start,selected.end);
  },[text,JSON.stringify(format)]);
  const select=()=>{const s=selectionOffsets(root.current!);if(s)onSelect(s.start,s.end);};
  useEffect(()=>{document.addEventListener("selectionchange",select);return ()=>document.removeEventListener("selectionchange",select);});
  const change=()=>{
   const node=root.current!;let value='';const marks:NonNullable<CellFormat['marks']>=[];
-  const walk=(n:Node)=>{if(n.nodeType===Node.TEXT_NODE){const str=n.textContent || '';const parent=n.parentElement?.closest<HTMLElement>('[data-size]');const start=value.length;value+=str;if(str.length)marks.push({start,end:value.length,fontSize:Number(parent?.dataset.size)||format.fontSize||7,bold:parent?parent.dataset.bold==='true':!!format.bold});}else if(n.nodeName==='BR'){value+='\n';}else n.childNodes.forEach(walk);};
+  const walk=(n:Node)=>{if(n.nodeType===Node.TEXT_NODE){const str=n.textContent || '';const parent=n.parentElement?.closest<HTMLElement>('[data-size]');const start=value.length;value+=str;if(str.length)marks.push({start,end:value.length,fontSize:Number(parent?.dataset.size)||format.fontSize||7,bold:parent?parent.dataset.bold==='true':!!format.bold});}else if(n.nodeName==='BR'){if(!(n as HTMLElement).dataset.caretTail)value+='\n';}else n.childNodes.forEach(walk);};
   node.childNodes.forEach(walk);onChange(value,{...format,marks});select();
  };
  const insert=(text:string)=>{const s=window.getSelection();if(!s?.rangeCount)return;const range=s.getRangeAt(0);range.deleteContents();const node=document.createTextNode(text);range.insertNode(node);range.setStartAfter(node);range.collapse(true);s.removeAllRanges();s.addRange(range);change();};

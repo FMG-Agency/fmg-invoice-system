@@ -32,6 +32,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProductionCatalogOption, ProductionCostOption, ProductionCrewCategory, ProductionOptionType, ProductionState, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../types";
 import styles from "./WorkOrderPanel.module.css";
 import { cairoToday, canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../lib/work-order-dates";
+import { draftDetailLines, prepareWorkOrderDraft } from "../lib/work-order-draft";
 
 type AccountDraft = {
   documentType: "media_guide";
@@ -193,8 +194,8 @@ function BundlesEditor({ available, selected, onChange }: {
         }}><option value="">Select bundle</option>{!currentAvailable && bundle.catalogId > 0 && <option value={bundle.catalogId}>{bundle.name} · unavailable</option>}{available.map((item) => <option key={item.id} value={item.id} disabled={item.id !== bundle.catalogId && selectedIds.has(item.id)}>{item.name} · {money(item.price)}</option>)}</select></label>
         <label><span>Bundle name</span><input required maxLength={300} value={bundle.name} onChange={(event) => patchBundle(bundle.id, { name: event.target.value })} placeholder="Bundle name" /></label>
         <label><span>Price · EGP</span><input required type="number" min="0" step="0.01" value={Number.isFinite(bundle.price) ? bundle.price : ""} onChange={(event) => patchBundle(bundle.id, { price: Number(event.target.value) })} placeholder="0" /></label>
-        <label><span>Inputs <small>One per line</small></span><textarea rows={4} maxLength={3000} value={bundle.inputs.join("\n")} onChange={(event) => patchBundle(bundle.id, { inputs: detailLines(event.target.value) })} placeholder="Photographer&#10;Camera&#10;Model" /></label>
-        <label><span>Outputs <small>One per line</small></span><textarea rows={4} maxLength={3000} value={bundle.outputs.join("\n")} onChange={(event) => patchBundle(bundle.id, { outputs: detailLines(event.target.value) })} placeholder="10 edited photos&#10;4 videos" /></label>
+        <label><span>Inputs <small>One per line</small></span><textarea rows={4} maxLength={3000} value={bundle.inputs.join("\n")} onChange={(event) => patchBundle(bundle.id, { inputs: draftDetailLines(event.target.value) })} placeholder="Photographer&#10;Camera&#10;Model" /></label>
+        <label><span>Outputs <small>One per line</small></span><textarea rows={4} maxLength={3000} value={bundle.outputs.join("\n")} onChange={(event) => patchBundle(bundle.id, { outputs: draftDetailLines(event.target.value) })} placeholder="10 edited photos&#10;4 videos" /></label>
         <button type="button" onClick={() => onChange(selected.filter((item) => item.id !== bundle.id))} aria-label={`Remove bundle ${index + 1}`}><Trash2 size={16} /></button>
       </article>;
     })}</div> : <div className={styles.addonsEmpty}>Click “Add new bundle” to choose your first saved bundle.</div>}
@@ -217,10 +218,6 @@ function addonFromCatalog(addon: ProductionCatalogOption): ProductionWorkOrderAd
 
 function newCustomAddon(): ProductionWorkOrderAddon {
   return { id: crypto.randomUUID(), catalogId: null, name: "", price: 0, inputs: [], outputs: [], appliesTo: "", bundleTotal: null };
-}
-
-function detailLines(value: string) {
-  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
 function selectedBundleNames(selected: ProductionWorkOrderBundle[], available: ProductionCatalogOption[]) {
@@ -273,8 +270,8 @@ function AddonsEditor({ available, selected, bundleSelected, onChange }: {
         <span className={styles.customAddonNumber}>CUSTOM {String(index + 1).padStart(2, "0")}</span>
         <label><span>Name</span><input required maxLength={300} value={addon.name} onChange={(event) => patchCustom(addon.id, { name: event.target.value })} placeholder="Custom add-on name" /></label>
         <label><span>Price · EGP</span><input required type="number" min="0" step="0.01" value={Number.isFinite(addon.price) ? addon.price : ""} onChange={(event) => patchCustom(addon.id, { price: Number(event.target.value) })} placeholder="0" /></label>
-        <label><span>Inputs <small>One per line</small></span><textarea rows={3} maxLength={3000} value={addon.inputs.join("\n")} onChange={(event) => patchCustom(addon.id, { inputs: detailLines(event.target.value) })} placeholder="Photographer&#10;Camera" /></label>
-        <label><span>Outputs <small>One per line</small></span><textarea rows={3} maxLength={3000} value={addon.outputs.join("\n")} onChange={(event) => patchCustom(addon.id, { outputs: detailLines(event.target.value) })} placeholder="10 edited photos" /></label>
+        <label><span>Inputs <small>One per line</small></span><textarea rows={3} maxLength={3000} value={addon.inputs.join("\n")} onChange={(event) => patchCustom(addon.id, { inputs: draftDetailLines(event.target.value) })} placeholder="Photographer&#10;Camera" /></label>
+        <label><span>Outputs <small>One per line</small></span><textarea rows={3} maxLength={3000} value={addon.outputs.join("\n")} onChange={(event) => patchCustom(addon.id, { outputs: draftDetailLines(event.target.value) })} placeholder="10 edited photos" /></label>
         <button type="button" onClick={() => onChange(selected.filter((item) => item.id !== addon.id))} aria-label={`Remove custom add-on ${index + 1}`}><Trash2 size={16} /></button>
       </div>)}</div>}
     </>}
@@ -496,7 +493,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     const confirmed = window.confirm("حفظ أمر الشغل؟ يمكنك تعديل التفاصيل واستكمال الموارد بعد الحفظ.");
     if (!confirmed) return;
     try {
-      await mutate({ action: "create", data: {...accountDraft,contentReferences:accountDraft.contentReferences.map(value => value.trim()).filter(Boolean)} });
+      await mutate({ action: "create", data: prepareWorkOrderDraft(accountDraft) });
       setAccountDraft(blankAccountDraft());
       setCreateOpen(false);
       setFilter("all");
@@ -541,7 +538,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     const confirmed = window.confirm("Save these manager corrections? The work order will stay in its current approval stage.");
     if (!confirmed) return;
     try {
-      const nextState = await mutate({ action: "managerEdit", id: adminEditing.id, data: adminDraft });
+      const nextState = await mutate({ action: "managerEdit", id: adminEditing.id, data: prepareWorkOrderDraft(adminDraft) });
       const editedOrder = nextState.orders.find((order) => order.id === adminEditing.id);
       if (adminEditing.status === "final_approved") await onWorkspaceChanged?.();
       if (previewOrder?.id === adminEditing.id && editedOrder) setPreviewOrder(editedOrder);
@@ -741,7 +738,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <div className={styles.wide}><BundlesEditor available={bundles} selected={accountDraft.bundles} onChange={(selectedBundles) => setAccountDraft((current) => ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }))} /></div>
           <div className={styles.wide}><AddonsEditor available={matchingAddons} selected={accountDraft.addons} bundleSelected={Boolean(accountDraft.bundles.length)} onChange={(selectedAddons) => setAccountDraft({ ...accountDraft, addons: selectedAddons })} /></div>
           <label className={styles.wide}><span>Content notes</span><textarea rows={3} maxLength={5000} value={accountDraft.contentNote} onChange={event => setAccountDraft({...accountDraft,contentNote:event.target.value})} placeholder="Creative direction and shoot instructions" /></label>
-          <label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={accountDraft.contentReferences.join("\n")} onChange={event => setAccountDraft({...accountDraft,contentReferences:event.target.value.split(/\r?\n/)})} placeholder="https://…" /></label>
+          <label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={accountDraft.contentReferences.join("\n")} onChange={event => setAccountDraft({...accountDraft,contentReferences:draftDetailLines(event.target.value)})} placeholder="https://…" /></label>
           <label className={styles.wide}><span>Account Manager note <small>Optional</small></span><textarea rows={4} maxLength={5000} value={accountDraft.accountNote} onChange={(event) => setAccountDraft({ ...accountDraft, accountNote: event.target.value })} placeholder="Add client instructions, references, or shoot instructions." /></label>
         </div>
         <div className={styles.finalWarning}><LockKeyhole size={18} /><span><strong>Final submission</strong><small>You can edit the brief and complete the shoot resources after saving.</small></span></div>
@@ -775,7 +772,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <div className={styles.wide}><BundlesEditor available={bundles} selected={adminDraft.bundles} onChange={(selectedBundles) => setAdminDraft((current) => current ? ({ ...current, bundles: selectedBundles, addons: compatibleAddons(current.addons, selectedBundles, bundles) }) : current)} /></div>
           <div className={styles.wide}><AddonsEditor available={adminAddons} selected={adminDraft.addons} bundleSelected={Boolean(adminDraft.bundles.length)} onChange={(selectedAddons) => setAdminDraft({ ...adminDraft, addons: selectedAddons })} /></div>
           <div className={styles.wide}><ProductionOptionsEditor options={adminDraft.options} crew={state.crew} modelCatalogUrl={state.modelCatalogUrl} onChange={(options) => setAdminDraft({ ...adminDraft, options })} /></div>
-          <label className={styles.wide}><span>Content notes</span><textarea rows={3} value={adminDraft.contentNote} onChange={e=>setAdminDraft({...adminDraft,contentNote:e.target.value})}/></label><label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={adminDraft.contentReferences.join('\n')} onChange={e=>setAdminDraft({...adminDraft,contentReferences:e.target.value.split(/\r?\n/).filter(Boolean)})}/></label><label className={styles.wide}><span>Account Manager note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.accountNote} onChange={(event) => setAdminDraft({ ...adminDraft, accountNote: event.target.value })} /></label>
+          <label className={styles.wide}><span>Content notes</span><textarea rows={3} value={adminDraft.contentNote} onChange={e=>setAdminDraft({...adminDraft,contentNote:e.target.value})}/></label><label className={styles.wide}><span>Reference links · one per line</span><textarea rows={3} value={adminDraft.contentReferences.join('\n')} onChange={e=>setAdminDraft({...adminDraft,contentReferences:draftDetailLines(e.target.value)})}/></label><label className={styles.wide}><span>Account Manager note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.accountNote} onChange={(event) => setAdminDraft({ ...adminDraft, accountNote: event.target.value })} /></label>
           <label className={styles.wide}><span>Shoot resources note <small>Manager correction</small></span><textarea rows={3} maxLength={5000} value={adminDraft.productionNote} onChange={(event) => setAdminDraft({ ...adminDraft, productionNote: event.target.value })} /></label>
           {adminDraft.operationNote && <p className={styles.cardNote}>Previous operations note: {adminDraft.operationNote}</p>}
         </div>
