@@ -25,6 +25,7 @@ import {
   Search,
   Send,
   Trash2,
+  Unlink2,
   UserRound,
   UsersRound,
   X,
@@ -475,6 +476,61 @@ function LinkExistingInvoiceModal({ order, saving, onClose, onLink }: {
   </div>;
 }
 
+function UnlinkInvoiceModal({ order, saving, onClose, onUnlink }: {
+  order: ProductionWorkOrder;
+  saving: boolean;
+  onClose: () => void;
+  onUnlink: () => Promise<void>;
+}) {
+  const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    cancelRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (saving || submittingRef.current) return;
+    submittingRef.current = true;
+    setError("");
+    try { await onUnlink(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Could not unlink this invoice."); }
+    finally { submittingRef.current = false; }
+  }
+
+  function dialogKeyDown(event: React.KeyboardEvent) {
+    if (event.key === "Escape") { event.preventDefault(); if (!saving && !submittingRef.current) onClose(); }
+    if (event.key !== "Tab") return;
+    const elements = Array.from(dialogRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    const first = elements[0];
+    const last = elements.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }
+
+  return <div className={styles.modalLayer} role="presentation" onMouseDown={event => event.target === event.currentTarget && !saving && !submittingRef.current && onClose()}>
+    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceUnlinkModal}`} role="alertdialog" aria-modal="true" aria-labelledby="unlink-invoice-title" aria-describedby="unlink-invoice-description" onKeyDown={dialogKeyDown}>
+      <header><div><span>UPDATE INVOICE CONNECTION</span><h2 id="unlink-invoice-title">Unlink this invoice?</h2><p>{order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
+      <form className={styles.invoiceLinkForm} onSubmit={submit}>
+        <div className={styles.invoiceUnlinkSummary}><span><small>WORK ORDER</small><strong>{order.code}</strong></span><Unlink2 size={22} /><span><small>LINKED INVOICE</small><strong>{order.draftInvoiceCode || `Invoice #${order.draftInvoiceId}`}</strong></span></div>
+        <p id="unlink-invoice-description" className={styles.invoiceUnlinkDescription}>This removes the connection only. The invoice stays available with the same number, details and payments. You can choose another invoice next.</p>
+        {error && <div className={styles.invoiceLinkError} role="alert"><span>{error}</span></div>}
+        <footer><span>No invoice will be deleted.</span><div><button ref={cancelRef} type="button" className="secondary-button" disabled={saving} onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} className={styles.convertingIcon} /> Unlinking…</> : <><Unlink2 size={16} /> Unlink invoice</>}</button></div></footer>
+      </form>
+    </section>
+  </div>;
+}
+
 export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoice, initialOrderId }: {
   initialOrderId?: number | null;
   showToast: (message: string) => void;
@@ -486,6 +542,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [saving, setSaving] = useState(false);
   const [convertingOrderId, setConvertingOrderId] = useState<number | null>(null);
   const [linkingOrder, setLinkingOrder] = useState<ProductionWorkOrder | null>(null);
+  const [unlinkingOrder, setUnlinkingOrder] = useState<ProductionWorkOrder | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [completing, setCompleting] = useState<ProductionWorkOrder | null>(null);
   const [adminEditing, setAdminEditing] = useState<ProductionWorkOrder | null>(null);
@@ -695,6 +752,18 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     await onWorkspaceChanged?.();
   }
 
+  async function unlinkInvoice() {
+    if (!unlinkingOrder?.draftInvoiceId || saving || convertingOrderId !== null) return;
+    const nextState = await mutate({ action: "unlinkInvoice", id: unlinkingOrder.id, invoiceId: unlinkingOrder.draftInvoiceId });
+    const updatedOrder = nextState.orders.find(order => order.id === unlinkingOrder.id);
+    if (previewOrder?.id === unlinkingOrder.id && updatedOrder) setPreviewOrder(updatedOrder);
+    setUnlinkingOrder(null);
+    if (updatedOrder && !updatedOrder.draftInvoiceId && nextState.canLinkExistingInvoices) setLinkingOrder(updatedOrder);
+    showToast(`${unlinkingOrder.draftInvoiceCode || "Invoice"} unlinked from ${unlinkingOrder.code}. The invoice and its payments were kept.`);
+    try { await onWorkspaceChanged?.(); }
+    catch { showToast("Invoice unlinked successfully. Refresh the workspace to update the other views."); }
+  }
+
   function printWorkOrder() {
     if (!previewOrder) return;
     const cleanup = () => document.body.classList.remove("work-order-printing");
@@ -790,7 +859,10 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
                 <span className={styles.invoiceStatusIcon}>{order.draftInvoiceId ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
                 <span><strong>{order.draftInvoiceId ? order.invoiceLinkKind === "existing" ? "Linked to invoice" : "Converted to invoice" : "No invoice linked"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice linked" : finalApproved ? "Invoice number assigned when converted" : state.canLinkExistingInvoices ? "Link an existing invoice, or complete this order to create one" : "Complete and approve this order first"}</small></span>
               </div>
-              {order.draftInvoiceId ? onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button> : canCreate && <div className={styles.invoiceActions}>
+              {order.draftInvoiceId ? <div className={styles.invoiceActions}>
+                {onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button>}
+                {state.canLinkExistingInvoices && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction} ${styles.unlinkInvoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => setUnlinkingOrder(order)}><Unlink2 size={15} /> Unlink invoice</button>}
+              </div> : canCreate && <div className={styles.invoiceActions}>
                 {state.canLinkExistingInvoices && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => setLinkingOrder(order)}><Link2 size={15} /> Link existing invoice</button>}
                 <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>
               </div>}
@@ -849,6 +921,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     </div>}
 
     {linkingOrder && <LinkExistingInvoiceModal key={linkingOrder.id} order={linkingOrder} saving={saving} onClose={() => !saving && setLinkingOrder(null)} onLink={linkExistingInvoice} />}
+    {unlinkingOrder && <UnlinkInvoiceModal key={`${unlinkingOrder.id}-${unlinkingOrder.draftInvoiceId}`} order={unlinkingOrder} saving={saving} onClose={() => !saving && setUnlinkingOrder(null)} onUnlink={unlinkInvoice} />}
 
     {createOpen && <WorkflowModal title="Create Media Guide work order" description="Account Manager stage · every field below becomes read-only after submission." onClose={() => !saving && setCreateOpen(false)}>
       <form className={styles.workflowForm} onSubmit={createOrder}>

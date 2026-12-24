@@ -64,6 +64,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
   const resources={callTime:'13:00',options:[{id:'studio',type:'location',name:'Local studio',price:0,billingMode:'included'}],productionNote:'Original resource note'};
   const complete=async(order,session='owner')=>ok(app.production,{action:'complete',id:order.id,data:resources},session);
   const link=(order,invoice)=>({action:'linkInvoice',id:order.id,invoiceId:invoice.id});
+  const unlink=(order,invoice)=>({action:'unlinkInvoice',id:order.id,invoiceId:invoice.id});
   const options=order=>'/api/production?invoiceOptionsFor='+order.id;
   const documentRow=id=>db.prepare('SELECT * FROM documents WHERE id=?').bind(id).first();
   const orderRow=id=>db.prepare('SELECT * FROM production_work_orders WHERE id=?').bind(id).first();
@@ -297,5 +298,113 @@ test('existing invoice links enforce ownership and preserve document, financial 
         assert.equal((await orderRow(order.id)).draft_invoice_id,invoice.id);assert.equal((await orderRow(order.id)).invoice_link_kind,'existing');assert.equal((await documentRow(invoice.id)).production_work_order_id,order.id);
       }
     }
+  });
+
+  await t.test('unlink rejects unauthorized users, previews, foreign origins and invalid expected invoices without changing either record',async()=>{
+    const order=await createOrder(),invoice=await createInvoice(),unrelatedInvoice=await createInvoice();
+    await ok(app.production,link(order,invoice),'owner');
+    const before={invoice:await documentRow(invoice.id),order:await orderRow(order.id),counters:await counters(),notices:await notifications(),blobWrites:globalThis.workOrderInvoiceBlobWrites};
+    for(const [session,expected] of [['none',401],['noDocuments',403],['noProduction',403],['viewer',403],['client',403],['preview',403]]) assert.equal((await post(app.production,unlink(order,invoice),session)).status,expected,session);
+    assert.ok([403,404].includes((await post(app.production,unlink(order,invoice),'other')).status));
+    const foreignRequest=request('/api/production',unlink(order,invoice),'owner');foreignRequest.headers.set('origin','https://foreign-origin.test');
+    assert.equal((await app.production(foreignRequest)).status,403);
+    assert.equal((await post(app.production,unlink(order,unrelatedInvoice),'owner')).status,409);
+    assert.equal((await post(app.production,{action:'unlinkInvoice',id:order.id,invoiceId:0},'owner')).status,400);
+    assert.equal((await post(app.production,{action:'unlinkInvoice',id:999999,invoiceId:invoice.id},'owner')).status,404);
+    assert.deepEqual(await documentRow(invoice.id),before.invoice);assert.deepEqual(await orderRow(order.id),before.order);
+    assert.deepEqual(await counters(),before.counters);assert.deepEqual(await notifications(),before.notices);assert.equal(globalThis.workOrderInvoiceBlobWrites,before.blobWrites);
+  });
+
+  await t.test('unlinking a paid invoice preserves its finances and PDF, allows relinking and rejects stale unlink requests',async()=>{
+    const order=await createOrder(),invoice=await createInvoice(),replacement=await createInvoice();
+    const current=(await state()).documents.find(row=>row.id===invoice.id);
+    await ok(app.save,{action:'sendInvoiceToLedger',id:invoice.id,version:current.ledgerVersion});
+    await app.mutateClientLedger({action:'saveTransaction',requestId:crypto.randomUUID(),clientId:client.id,documentId:invoice.id,type:'payment',amountCents:Math.round(current.total*100),currency:'EGP',date:today,category:'Receipt',description:'Unlink preserves full payment',paymentMethod:'InstaPay',reference:'unlink-payment'},admin);
+    await ok(app.production,link(order,invoice),'owner');
+    const before={invoice:await documentRow(invoice.id),replacement:await documentRow(replacement.id),counters:await counters(),payments:await payments(),ledger:await ledger(),notices:await notifications(),trash:await app.listTrash(),blobWrites:globalThis.workOrderInvoiceBlobWrites,count:(await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count};
+    assert.equal(before.invoice.status,'Paid');
+    const result=await ok(app.production,unlink(order,invoice),'owner');
+    const detachedOrder=result.orders.find(row=>row.id===order.id);
+    assert.equal(detachedOrder.draftInvoiceId,null);assert.equal((await orderRow(order.id)).draft_invoice_id,null);
+    unchangedApartFromLink(await documentRow(invoice.id),before.invoice,null);
+    const assertPreserved=async()=>{
+      unchangedApartFromLink(await documentRow(invoice.id),before.invoice,null);
+      assert.deepEqual(await counters(),before.counters);assert.deepEqual(await payments(),before.payments);assert.deepEqual(await ledger(),before.ledger);assert.deepEqual(await notifications(),before.notices);assert.deepEqual(await app.listTrash(),before.trash);assert.equal(globalThis.workOrderInvoiceBlobWrites,before.blobWrites);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count,before.count);
+    };
+    await assertPreserved();
+    assert.ok((await get(options(order),'owner')).data.invoices.some(row=>row.id===invoice.id),'The detached invoice remains available for linking');
+    assert.deepEqual((await Promise.all(Array.from({length:3},()=>post(app.production,unlink(order,invoice),'owner')))).map(row=>row.status),[200,200,200]);
+    await assertPreserved();
+    await ok(app.production,link(order,replacement),'allData');
+    unchangedApartFromLink(await documentRow(replacement.id),before.replacement,order.id);
+    assert.equal((await orderRow(order.id)).draft_invoice_id,replacement.id);
+    const linkedReplacement=await documentRow(replacement.id),linkedOrder=await orderRow(order.id);
+    for(const session of ['admin','owner']) assert.equal((await post(app.production,unlink(order,invoice),session)).status,409,'An old browser request cannot detach a replacement invoice');
+    assert.deepEqual(await documentRow(replacement.id),linkedReplacement);assert.deepEqual(await orderRow(order.id),linkedOrder);await assertPreserved();
+    await ok(app.production,unlink(order,replacement),'admin');
+    await ok(app.production,link(order,replacement),'allData');
+    await ok(app.production,unlink(order,replacement),'allData');
+    assert.deepEqual(await documentRow(replacement.id),before.replacement);assert.equal((await orderRow(order.id)).draft_invoice_id,null);await assertPreserved();
+  });
+
+  await t.test('unlinking a converted invoice stops automatic invoice synchronization and retains its current serial',async()=>{
+    const order=await createOrder();await complete(order);
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'owner')).orders.find(row=>row.id===order.id);
+    assert.equal(converted.invoiceLinkKind,'converted');
+    const invoice={id:converted.draftInvoiceId},saved=await documentRow(invoice.id),beforeCounters=await counters(),beforeNotices=await notifications(),beforeBlobWrites=globalThis.workOrderInvoiceBlobWrites;
+    assert.equal(saved.status,'Draft');
+    const sameOrigin=request('/api/production',unlink(order,invoice),'owner');sameOrigin.headers.set('origin','https://fixture.test');
+    const result=await app.production(sameOrigin);assert.equal(result.status,200,await result.text());
+    assert.equal((await orderRow(order.id)).draft_invoice_id,null);unchangedApartFromLink(await documentRow(invoice.id),saved,null);
+    assert.deepEqual(await counters(),beforeCounters);assert.deepEqual(await notifications(),beforeNotices);assert.equal(globalThis.workOrderInvoiceBlobWrites,beforeBlobWrites);
+    await ok(app.production,{action:'managerEdit',id:order.id,data:{...scope(),...resources,operationNote:'',accountNote:'Updated after converted invoice detached',bundles:[{...scope().bundles[0],price:12345}]}},'owner');
+    unchangedApartFromLink(await documentRow(invoice.id),saved,null);
+    assert.deepEqual(await counters(),beforeCounters);assert.equal(globalThis.workOrderInvoiceBlobWrites,beforeBlobWrites);
+    assert.ok((await get(options(order),'owner')).data.invoices.some(row=>row.id===invoice.id));
+  });
+
+  await t.test('concurrent unlink requests clear one pair once and cannot detach a later replacement',async()=>{
+    const order=await createOrder(),invoice=await createInvoice(),replacement=await createInvoice();await ok(app.production,link(order,invoice),'owner');
+    const saved=await documentRow(invoice.id),beforeCounters=await counters(),beforeNotices=await notifications();
+    const responses=await Promise.all(Array.from({length:4},()=>post(app.production,unlink(order,invoice),'owner')));
+    assert.deepEqual(responses.map(row=>row.status),[200,200,200,200]);
+    unchangedApartFromLink(await documentRow(invoice.id),saved,null);assert.equal((await orderRow(order.id)).draft_invoice_id,null);
+    assert.deepEqual((await db.prepare('SELECT id FROM documents WHERE production_work_order_id=?').bind(order.id).all()).results,[]);
+    await ok(app.production,link(order,replacement),'owner');
+    const newInvoice=await documentRow(replacement.id),newOrder=await orderRow(order.id);
+    const stale=await Promise.all(Array.from({length:3},()=>post(app.production,unlink(order,invoice),'owner')));
+    assert.deepEqual(stale.map(row=>row.status),[409,409,409]);
+    assert.deepEqual(await documentRow(replacement.id),newInvoice);assert.deepEqual(await orderRow(order.id),newOrder);unchangedApartFromLink(await documentRow(invoice.id),saved,null);
+    assert.deepEqual(await counters(),beforeCounters);assert.deepEqual(await notifications(),beforeNotices);
+  });
+
+  await t.test('an in-flight work-order edit cannot create a replacement invoice after its original invoice is unlinked',async()=>{
+    const order=await createOrder();await complete(order);
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'owner')).orders.find(row=>row.id===order.id);
+    const invoice={id:converted.draftInvoiceId},beforeCounters=await counters(),beforeCount=(await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count;
+    const statementPrototype=Object.getPrototypeOf(db.prepare('SELECT 1')),originalFirst=statementPrototype.first;
+    let resume,markReached,intercepted=false;
+    const reached=new Promise(resolve=>{markReached=resolve;}),paused=new Promise(resolve=>{resume=resolve;});
+    statementPrototype.first=async function(...args){
+      const row=await originalFirst.apply(this,args);
+      if(!intercepted&&this.sql.trim()==='SELECT id FROM documents WHERE production_work_order_id = ?'&&this.args[0]===order.id){
+        intercepted=true;markReached();await paused;
+      }
+      return row;
+    };
+    let editing;
+    try{
+      editing=post(app.production,{action:'managerEdit',id:order.id,data:{...scope(),...resources,operationNote:'',accountNote:'Editing while unlink completes',bundles:[{...scope().bundles[0],price:7654}]}},'owner');
+      await Promise.race([reached,editing.then(result=>{throw new Error('Edit finished before the expected invoice read: '+JSON.stringify(result));})]);
+      await ok(app.production,unlink(order,invoice),'owner');
+      const detachedInvoice=await documentRow(invoice.id);
+      resume();const result=await editing;assert.equal(result.status,200,JSON.stringify(result));
+      assert.equal((await orderRow(order.id)).draft_invoice_id,null);
+      assert.deepEqual((await db.prepare('SELECT id FROM documents WHERE production_work_order_id=?').bind(order.id).all()).results,[]);
+      assert.deepEqual(await documentRow(invoice.id),detachedInvoice);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count,beforeCount);
+      assert.deepEqual(await counters(),beforeCounters);
+    }finally{resume();statementPrototype.first=originalFirst;if(editing)await editing;}
   });
 });

@@ -143,6 +143,8 @@
 .invoiceAction:disabled { opacity: .55; cursor: not-allowed; }
 .invoiceAction:focus-visible { outline: 2px solid var(--yellow-ink); outline-offset: 3px; }
 .invoiceActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.unlinkInvoiceAction { color: var(--muted); }
+.unlinkInvoiceAction:hover { border-color: var(--yellow-ink); color: var(--ink); }
 .convertingIcon { animation: spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .convertingIcon { animation: none; } }
 .orderDetails > footer { min-height: 58px; padding: 11px 18px 11px 21px; border-top: 1px solid var(--line); background: var(--surface-2); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -187,6 +189,15 @@
 .workflowForm > footer button svg { flex: 0 0 auto; }
 
 .invoiceLinkModal { width: min(700px, 100%); }
+.invoiceUnlinkModal { width: min(560px, 100%); }
+.invoiceUnlinkSummary { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 16px; }
+.invoiceUnlinkSummary > span { min-width: 0; display: grid; gap: 7px; }
+.invoiceUnlinkSummary > span:last-child { text-align: right; }
+.invoiceUnlinkSummary small { color: var(--muted); font-size: 8px; font-weight: 800; letter-spacing: .7px; }
+.invoiceUnlinkSummary strong { color: var(--ink); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.invoiceUnlinkSummary > svg { color: var(--yellow-ink); }
+.invoiceUnlinkDescription { margin: 16px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.invoiceUnlinkDescription + .invoiceLinkError { margin-top: 14px; }
 .invoiceLinkForm { padding: 18px 22px 20px; }
 .invoiceLinkHint { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); display: flex; align-items: center; gap: 11px; }
 .invoiceLinkHint svg { color: var(--yellow-ink); flex-shrink: 0; }

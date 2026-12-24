@@ -54,6 +54,9 @@ const productionSchema = [
     note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS production_invoice_link_guard (
+    value INTEGER CONSTRAINT production_invoice_link_changed CHECK(value=1)
+  )`,
   `CREATE TABLE IF NOT EXISTS production_crew_members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category TEXT NOT NULL CHECK(category IN ('model','photographer','videographer')),

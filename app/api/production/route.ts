@@ -6,7 +6,7 @@ import { database } from "../../lib/database";
 import { getSession, requirePermission, type AuthSession } from "../../lib/auth-server";
 import { canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../../lib/work-order-dates";
 import { notifyDocumentCreated } from "../../lib/document-notices";
-import { canLinkExistingInvoices, existingInvoiceOptions, InvoiceLinkError, linkExistingInvoice } from "../../lib/work-order-invoice-link";
+import { canLinkExistingInvoices, existingInvoiceOptions, InvoiceLinkError, linkExistingInvoice, unlinkInvoice } from "../../lib/work-order-invoice-link";
 import { notifyUsers, administratorUserIds, workflowRecipientUserIds } from "../../lib/notifications";
 import type { ProductionCostOption, ProductionCrewMember, ProductionState, ProductionWorkflowRole, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../../types";
 
@@ -72,6 +72,7 @@ const storedAddonSchema = addonSelectionSchema.extend({
 const payloadSchema = z.discriminatedUnion("action", [
   z.object({action: z.literal("convertInvoice"), id: z.number().int().positive()}),
   z.object({action: z.literal("linkInvoice"), id: z.number().int().positive(), invoiceId: z.number().int().positive()}),
+  z.object({action: z.literal("unlinkInvoice"), id: z.number().int().positive(), invoiceId: z.number().int().positive()}),
   z.object({
     action: z.literal("create"),
     data: z.object({
@@ -522,19 +523,26 @@ function draftInvoiceContent(input: DraftInvoiceInput) {
   return { items, subtotal, notes };
 }
 
-async function ensureDraftInvoice(input: DraftInvoiceInput) {
+type InvoiceReference = { id: number; generatedCode: string };
+async function ensureDraftInvoice(input: DraftInvoiceInput): Promise<InvoiceReference>;
+async function ensureDraftInvoice(input: DraftInvoiceInput, expectedInvoiceId: number): Promise<InvoiceReference | null>;
+async function ensureDraftInvoice(input: DraftInvoiceInput, expectedInvoiceId?: number): Promise<InvoiceReference | null> {
   const companyKey = input.scope.client.agencyKey === "digital_empire" ? "digital_empire" : "fmg";
   const content = draftInvoiceContent(input);
   const existing = await database.prepare(`SELECT d.id, d.generated_code AS generatedCode, d.status, p.invoice_link_kind AS invoiceLinkKind
     FROM documents d JOIN production_work_orders p ON p.id=d.production_work_order_id WHERE p.id=?`)
     .bind(input.workOrderId).first<{ id: number; generatedCode: string; status: string; invoiceLinkKind: string }>();
+  // Editing an order only synchronizes its originally linked invoice. An unlink
+  // or replacement during the edit must never create a new invoice implicitly.
+  if (expectedInvoiceId !== undefined && existing?.id !== expectedInvoiceId) return null;
   if (existing) {
     if (existing.status === "Draft" && existing.invoiceLinkKind !== "existing") {
       await database.prepare(`UPDATE documents SET company_key = ?, client_id = ?, date = ?, project = ?, items_json = ?,
           subtotal = ?, total = ? - COALESCE(discount, 0) + COALESCE(tax, 0), notes_exclusions = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?`)
+        WHERE id = ? AND production_work_order_id = ? AND EXISTS (SELECT 1 FROM production_work_orders p
+          WHERE p.id=documents.production_work_order_id AND p.invoice_link_kind <> 'existing')`)
         .bind(companyKey, input.clientId, input.workDate, `Media Guide · ${codeFor(input.workOrderId)}`,
-          JSON.stringify(content.items), content.subtotal, content.subtotal, content.notes, existing.id).run();
+          JSON.stringify(content.items), content.subtotal, content.subtotal, content.notes, existing.id, input.workOrderId).run();
     }
     return existing;
   }
@@ -729,7 +737,7 @@ export async function POST(request: Request) {
       const bundle = bundles[0];
       const primaryAddon = addons[0] ?? null;
       const options = payload.data.options as ProductionCostOption[];
-      const linkedInvoice = await database.prepare("SELECT id FROM documents WHERE production_work_order_id = ?").bind(payload.id).first();
+      const linkedInvoice = await database.prepare("SELECT id FROM documents WHERE production_work_order_id = ?").bind(payload.id).first<{id:number}>();
       const syncedDraftInvoice = linkedInvoice ? await ensureDraftInvoice({
         workOrderId: payload.id,
         createdByUserId: session.userId,
@@ -741,12 +749,12 @@ export async function POST(request: Request) {
         operationNote: payload.data.operationNote,
         options,
         scope,
-      }) : null;
+      }, linkedInvoice.id) : null;
       const updated = await database.prepare(`UPDATE production_work_orders SET
           client_id = ?, client_name = ?, bundle_catalog_id = ?, bundle_name = ?, bundle_price = ?, bundle_inputs_json = ?, bundle_outputs_json = ?, bundles_json = ?,
           addon_catalog_id = ?, addon_name = ?, addon_price = ?, addon_inputs_json = ?, addon_outputs_json = ?, addons_json = ?,
           work_date = ?, photographer_name = ?, model_name = ?, location = ?, call_time = ?, production_options_json = ?,
-          content_note=COALESCE(?,content_note),content_references_json=COALESCE(?,content_references_json),account_note = ?, production_note = ?, operation_note = ?, draft_invoice_id = COALESCE(draft_invoice_id, ?), updated_at = CURRENT_TIMESTAMP
+          content_note=COALESCE(?,content_note),content_references_json=COALESCE(?,content_references_json),account_note = ?, production_note = ?, operation_note = ?, draft_invoice_id = COALESCE(draft_invoice_id, (SELECT id FROM documents WHERE id=? AND production_work_order_id=production_work_orders.id)), updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND (invoice_link_kind <> 'existing' OR draft_invoice_id IS NULL OR client_id=?)`)
         .bind(payload.data.clientId, client.name, bundle.catalogId, bundle.name, bundle.price, JSON.stringify(bundle.inputs), JSON.stringify(bundle.outputs), JSON.stringify(bundles),
           primaryAddon?.catalogId ?? null, primaryAddon?.name ?? "", primaryAddon?.price ?? 0, JSON.stringify(primaryAddon?.inputs ?? []), JSON.stringify(primaryAddon?.outputs ?? []), JSON.stringify(addons),
@@ -766,10 +774,11 @@ export async function POST(request: Request) {
         entityId: payload.id,
         actorUserId: session.userId,
       });
-    } else if (payload.action === "linkInvoice") {
+    } else if (payload.action === "linkInvoice" || payload.action === "unlinkInvoice") {
       const origin = request.headers.get("origin");
       if (origin && origin !== new URL(request.url).origin) return accessDenied("Invalid request origin.");
-      await linkExistingInvoice(session, payload.id, payload.invoiceId);
+      if (payload.action === "unlinkInvoice") await unlinkInvoice(session, payload.id, payload.invoiceId);
+      else await linkExistingInvoice(session, payload.id, payload.invoiceId);
     } else if (payload.action === "convertInvoice") {
       if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create an invoice.");
       const order = (await getProductionState(session)).orders.find(order => order.id === payload.id);
@@ -777,7 +786,11 @@ export async function POST(request: Request) {
       if (order.status !== "final_approved") return Response.json({error:"Complete the work-order details first."},{status:409});
       const existing = await database.prepare("SELECT id FROM documents WHERE production_work_order_id = ?").bind(order.id).first<{id:number}>();
       const invoice = existing ?? await ensureDraftInvoice({workOrderId:order.id,createdByUserId:session.userId,createdByName:displayName(session),clientId:order.clientId,workDate:order.workDate,accountNote:order.accountNote,productionNote:order.productionNote,operationNote:order.operationNote,options:order.productionOptions,scope:{client: {name:order.clientName,agencyKey:(await database.prepare("SELECT agency_key AS agencyKey FROM clients WHERE id = ?").bind(order.clientId).first<{agencyKey:string}>())?.agencyKey || "fmg"},bundles:order.bundles,addons:order.addons}});
-      await database.prepare("UPDATE production_work_orders SET draft_invoice_id = ?, invoice_link_kind = CASE WHEN draft_invoice_id=? THEN invoice_link_kind ELSE 'converted' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(invoice.id,invoice.id,order.id).run();
+      const linked = await database.prepare(`UPDATE production_work_orders SET draft_invoice_id = ?, invoice_link_kind = CASE WHEN draft_invoice_id=? THEN invoice_link_kind ELSE 'converted' END, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND (draft_invoice_id IS NULL OR draft_invoice_id=?)
+          AND EXISTS (SELECT 1 FROM documents d WHERE d.id=? AND d.production_work_order_id=production_work_orders.id)`)
+        .bind(invoice.id,invoice.id,order.id,invoice.id,invoice.id).run();
+      if (linked.meta.changes !== 1) return Response.json({error:"The invoice link changed during conversion. Refresh and try again."},{status:409});
     } else {
       return Response.json({error:"Operations approval is no longer required. Complete the Production stage instead."},{status:409});
     }

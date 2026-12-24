@@ -71,3 +71,38 @@ export async function linkExistingInvoice(session: AuthSession, orderId: number,
     WHERE p.id=? AND d.id=? AND d.production_work_order_id=p.id`).bind(orderId, invoiceId).first();
   if (!linked) throw new InvoiceLinkError("The invoice or work order changed while linking. Refresh and try again.", 409);
 }
+
+export async function unlinkInvoice(session: AuthSession, orderId: number, invoiceId: number) {
+  if (session.preview) throw new InvoiceLinkError("Account view is read-only.", 403);
+  const order = await linkableOrder(session, orderId);
+  const invoice = await database.prepare("SELECT id, production_work_order_id AS orderId FROM documents WHERE id=? AND type='invoice'")
+    .bind(invoiceId).first<{id:number;orderId:number|null}>();
+  if (!invoice) throw new InvoiceLinkError("Invoice not found. Refresh the work order.", 404);
+  if (order.invoiceId === null && invoice.orderId === null) return;
+  if (order.invoiceId !== invoiceId || invoice.orderId !== orderId)
+    throw new InvoiceLinkError("This invoice link has changed. Refresh before unlinking.", 409);
+
+  try {
+    // The expected invoice guards stale tabs. Both pointers clear together; no
+    // invoice content, payment, serial, or deletion operation belongs here.
+    await database.batch([
+      database.prepare(`INSERT INTO production_invoice_link_guard(value) SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM production_work_orders p JOIN documents d ON d.id=p.draft_invoice_id
+        WHERE p.id=? AND d.id=? AND d.production_work_order_id=p.id AND (?=1 OR p.created_by_user_id=?)
+      ) THEN 1 ELSE 0 END`).bind(orderId,invoiceId,session.isAdmin ? 1 : 0,session.userId),
+      database.prepare("UPDATE documents SET production_work_order_id=NULL WHERE id=? AND production_work_order_id=?").bind(invoiceId,orderId),
+      database.prepare("UPDATE production_work_orders SET draft_invoice_id=NULL, invoice_link_kind='converted', updated_at=CURRENT_TIMESTAMP WHERE id=? AND draft_invoice_id=?").bind(orderId,invoiceId),
+      database.prepare("DELETE FROM production_invoice_link_guard"),
+    ]);
+  } catch (error) {
+    if (/production_invoice_link_changed/.test(String(error))) {
+      // Two simultaneous clicks may have already completed the same unlink.
+      const cleared = await database.prepare(`SELECT p.id FROM production_work_orders p JOIN documents d ON d.id=?
+        WHERE p.id=? AND p.draft_invoice_id IS NULL AND d.production_work_order_id IS NULL`)
+        .bind(invoiceId,orderId).first();
+      if (cleared) return;
+      throw new InvoiceLinkError("This invoice link has changed. Refresh before unlinking.", 409);
+    }
+    throw error;
+  }
+}
