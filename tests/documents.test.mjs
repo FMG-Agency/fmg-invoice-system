@@ -378,24 +378,38 @@ test('work-order conversions take current invoice numbers; creators survive edit
   assert.equal((await app.save(request({action:'saveDocument',data:{...splitData,id:splitInvoice.id,status:'Paid',currency:'USD'}}))).status,400);
   assert.equal((await app.save(request({action:'saveDocument',data:{...splitData,id:splitInvoice.id,status:'Paid',items:[{...splitData.items[0],unitPrice:50}]}}))).status,400);
 
+  // This quotation was saved before many invoices. Even an older deleted invoice
+  // slot must not pull its eventual converted invoice back to an old number.
+  const oldQuotationConversionSlot=interveningInvoices[2];
+  const oldQuotationConversionSerial=Number(oldQuotationConversionSlot.generatedCode.match(/(\d+)$/)[1]);
+  await call(app.save,{action:'deleteDocument',id:oldQuotationConversionSlot.id});
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,oldQuotationConversionSerial).first());
+  const quotationCounterBefore=(await app.database.prepare('SELECT counter FROM quotation_counters WHERE category_id=?').bind(category.id).first()).counter;
   const beforeConversion=(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter;
+  assert.ok(oldQuotationConversionSerial<beforeConversion);
   const quotationBefore=await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first();
   const conversionStates=await Promise.all(Array.from({length:3},()=>call(app.save,{action:'convertQuotation',id:legacy.id})));
   const converted=conversionStates.at(-1).documents.find(d=>d.sourceQuotationId===legacy.id);
   assert.ok(converted);assert.equal(converted.type,'invoice');assert.equal(converted.status,'Draft');assert.match(converted.generatedCode,/-MG\d{4}$/);
+  assert.equal(converted.generatedCode,`${clientPart}-MG${String(beforeConversion+1).padStart(4,'0')}`,'Quotation conversion uses the current invoice counter, not the quotation serial or a freed older invoice number');
   assert.equal(converted.total,legacy.total);assert.deepEqual(converted.items,legacy.items);
   assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM documents WHERE source_quotation_id=?').bind(legacy.id).first()).n,1);
   assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeConversion+1);
+  assert.equal((await app.database.prepare('SELECT counter FROM quotation_counters WHERE category_id=?').bind(category.id).first()).counter,quotationCounterBefore,'Invoice conversion must not consume a quotation number');
+  assert.ok(await app.database.prepare('SELECT serial FROM reusable_document_serials WHERE category_id=? AND serial=?').bind(category.id,oldQuotationConversionSerial).first(),'Quotation conversion does not consume a deleted invoice slot');
   assert.deepEqual(await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(legacy.id).first(),quotationBefore);
   assert.equal(conversionStates.at(-1).documents.find(d=>d.id===legacy.id).convertedInvoiceId,converted.id);
   const convertedNotices=await assertDocumentCreated(converted,'Original Author');
   await call(app.save,{action:'convertQuotation',id:legacy.id});
+  assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,beforeConversion+1);
   assert.deepEqual(await documentNotices(converted.id),convertedNotices,'Repeated or concurrent quotation conversion must not duplicate notices');
   assert.equal((await app.save(request({action:'convertQuotation',id:converted.id}))).status,404);
   const pdfConverted=await app.pdf(request({}),{params:Promise.resolve({id:String(converted.id)})});assert.equal(pdfConverted.status,200);
   globalThis.documentTestSession={...adminSession,isAdmin:false,permissions:['quotations']};
   assert.equal((await app.save(request({action:'convertQuotation',id:legacy.id}))).status,403);
   globalThis.documentTestSession=adminSession;
+  const invoiceAfterQuoteConversion=(await call(app.save,{action:'saveDocument',data:{...data,type:'invoice'}})).documents.find(item=>item.generatedCode===oldQuotationConversionSlot.generatedCode);
+  assert.ok(invoiceAfterQuoteConversion&&invoiceAfterQuoteConversion.id!==oldQuotationConversionSlot.id,'Ordinary invoices keep the established deleted-number reuse policy');
   const af=state.categories.find(c=>c.name==='Agency Fees');
   const afState=await call(app.save,{action:'saveDocument',data:{...data,categoryId:af.id}});
   const afQuote=afState.documents.find(d=>d.type==='quotation'&&d.categoryId===af.id);assert.match(afQuote.generatedCode,/-QAF0001$/);
