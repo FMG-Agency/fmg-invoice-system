@@ -1,7 +1,6 @@
 import { database } from './database';
 import { ensureClientLedger } from './client-ledger';
 import { ensureDocumentMetadata } from './document-metadata';
-import { notifyDocumentCreated } from './document-notices';
 import { parseClientPaymentDay } from './client-payment-schedule';
 import type { ClientLedgerAccount } from './client-ledger-types';
 
@@ -166,7 +165,7 @@ export async function runMonthlyFeeInvoices(asOf=cairoDate()) {
         ];
         const saved=await database.batch(statements);
         const row=saved.at(-1)?.rows[0];
-        if(row?.outcome==='created') { result.created++; await notifyDocumentCreated(Number(row.document_id)); }
+        if(row?.outcome==='created') result.created++;
         if(row?.outcome==='existing') result.existing++;
       } catch(error) {
         // Concurrent creation/profile edits are retried from a new snapshot by

@@ -84,7 +84,7 @@ test('15-client enrollment creates six January drafts on December 25 exactly onc
   assert.equal(bills.reduce((sum,bill)=>sum+bill.total,0),255000,'The finance fee overrides directory and planning values');
   assert.equal(new Set(bills.map(b=>b.generated_code)).size,6);
   assert.equal(Number((await f.db.prepare('SELECT counter FROM categories WHERE id=?').bind(f.af.id).first()).counter),Number(f.af.counter)+6,'Concurrent retries reserve no extra serials');
-  assert.equal(globalThis.monthlyFeeNotices.length,6);
+  assert.equal(globalThis.monthlyFeeNotices.length,0,'Monthly notifications are delivered from durable cycles by the scheduled outbox, never by the non-retryable document callback');
   for(const bill of bills){
     assert.equal(bill.date,'2026-12-25');assert.equal(bill.status,'Draft');assert.equal(bill.currency,'EGP');
     assert.equal(bill.category_id,f.af.id);assert.equal(bill.project,'Monthly Fees - January 2027');
@@ -208,8 +208,8 @@ test('day31 bills once on the final February day and returns to day31 in March',
 
 test('monthly fees cron rejects missing or invalid authorization and reports billing failures',async()=>{
   await build({stdin:{contents:"export {GET} from './app/api/cron/monthly-fees/route';",resolveDir:process.cwd()},outfile:'work/monthly-fee-cron-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-cron-jobs',setup(b){
-    b.onResolve({filter:/lib\/monthly-fee-invoices$/},()=>({path:'monthly',namespace:'fixture'}));
-    b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export async function runMonthlyFeeInvoices(){globalThis.fixtureCronCalls.push('monthly');return {created:1,existing:0,errors:globalThis.fixtureCronErrors}}"}));
+    b.onResolve({filter:/lib\/monthly-fee-scheduler$/},()=>({path:'monthly',namespace:'fixture'}));
+    b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export async function runScheduledMonthlyFees(){globalThis.fixtureCronCalls.push('monthly');return {created:1,existing:0,errors:globalThis.fixtureCronErrors}}"}));
   }}]});
   const cron=await import('../work/monthly-fee-cron-test.mjs');
   const originalSecret=process.env.CRON_SECRET;

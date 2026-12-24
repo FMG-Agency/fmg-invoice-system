@@ -17,6 +17,12 @@ Scheduler configuration (enabled 2026-12-02):
 - Verify successful HTTP 200 in execution history before calling it active.
 - Never change the existing trash cron or VAPID keys.
 
+From 2026-12-24 the same authenticated minute pulse also checks monthly invoice
+billing after 13:00 Africa/Cairo. A persistent daily lease/completion prevents
+duplicate work. Billing errors are isolated from task-reminder delivery, and
+the existing URL, external schedule and secret remain unchanged. See
+`monthly-fee-invoices.md` for the billing schedule and notifications.
+
 Stages relative to deadline: -60, -30, -15, -5, 0, +15, +30, +60 minutes.
 Cairo timezone conversion handles daylight saving. Ordinary and monthly tasks
 are included. Each assignee stops receiving reminders after submitting their
