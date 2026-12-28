@@ -190,7 +190,7 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  await saveExpense({action:'delete',id:ordinaryExpense.id});assert.equal(expenseState.closingCents,105000);assert.equal(expenseState.expenseCents,0);
 });
 
-test('Treasury sign edits reach the real client statement exactly once and roll back together',async t=>{
+test('Treasury edits and deletions synchronize the real client statement atomically',async t=>{
  process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
  await mkdir('work',{recursive:true});
  await build({stdin:{contents:"export {GET as treasuryGet,POST as treasuryPost} from './app/api/treasury/route';export {GET as ledgerGet,POST as ledgerPost} from './app/api/client-ledger/route';export {database,closeTestDatabase} from './app/lib/database';",resolveDir:process.cwd()},outfile:'work/treasury-ledger-sync-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-sync-fixture',setup(b){
@@ -286,5 +286,79 @@ test('Treasury sign edits reach the real client statement exactly once and roll 
   await save({...expenseEntry,editing:true});assert.equal(treasury.closingCents,108000);assert.deepEqual(await readLedger(),beforeLedger);
   assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+expenseEntry.id).first()).count,0);
   await save({action:'delete',id:expenseEntry.id});await assertBoth(10000);
+ });
+
+ // Exercise deletion through both real APIs, including other receipts for the same client.
+ const snapshotDeletion=async()=>({
+  treasury:await readTreasury(),
+  ledger:await readLedger(),
+  otherLedger:await readLedger(2),
+  cashRows:(await db.prepare('SELECT * FROM treasury_entries ORDER BY id').all()).results,
+  transactionRows:(await db.prepare('SELECT * FROM client_financial_transactions ORDER BY id').all()).results,
+  historyRows:(await db.prepare('SELECT * FROM client_ledger_history ORDER BY id').all()).results,
+  documentRows:(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,
+ });
+ const assertDeleted=async(id,before)=>{
+  const sourceKey='treasury-payment:'+id;
+  const removed=before.treasury.entries.find(e=>e.id===id),amount=removed.amountCents;
+  const receipt=before.transactionRows.find(row=>row.source_key===sourceKey);assert.ok(receipt);
+  const after=await snapshotDeletion();treasury=after.treasury;
+  assert.deepEqual(after.cashRows,before.cashRows.filter(row=>row.id!==id),'All other cashbook records remain byte-for-byte unchanged');
+  assert.deepEqual(after.transactionRows,before.transactionRows.filter(row=>row.source_key!==sourceKey),'Only the exact linked receipt is removed, even with matching amounts or descriptions');
+  assert.deepEqual(after.historyRows,before.historyRows);assert.deepEqual(after.documentRows,before.documentRows);
+  assert.equal(after.treasury.version,before.treasury.version+1);
+  assert.equal(after.treasury.incomeCents,before.treasury.incomeCents-amount);
+  assert.equal(after.treasury.expenseCents,before.treasury.expenseCents);
+  assert.equal(after.treasury.closingCents,before.treasury.closingCents-amount);
+  const removedIndex=before.treasury.entries.findIndex(e=>e.id===id);
+  assert.deepEqual(after.treasury.entries,before.treasury.entries.flatMap((e,index)=>e.id===id?[]:[{...e,balanceCents:e.balanceCents-(index>removedIndex?amount:0)}]));
+  assert.deepEqual(after.treasury.balances,before.treasury.balances.map(b=>b.methodId===removed.methodId?{...b,incomeCents:b.incomeCents-amount,closingCents:b.closingCents-amount}:b));
+  const selected=removed.clientId===1?'ledger':'otherLedger',unrelated=removed.clientId===1?'otherLedger':'ledger';
+  const removedLedgerIndex=before[selected].entries.findIndex(e=>e.source==='transaction'&&e.id===receipt.id);assert.ok(removedLedgerIndex>=0);
+  assert.deepEqual(after[selected].entries,before[selected].entries.flatMap((e,index)=>e.source==='transaction'&&e.id===receipt.id?[]:[{...e,balanceCents:e.balanceCents+(index>removedLedgerIndex?amount:0)}]));
+  assert.deepEqual(after[selected].accounts,before[selected].accounts.map(a=>a.clientId===removed.clientId?{...a,creditCents:a.creditCents-amount,balanceCents:a.balanceCents+amount,entryCount:a.entryCount-1}:a));
+  assert.deepEqual(after[unrelated].entries,before[unrelated].entries,'Another client keeps every movement and its running balance');
+  const next=await readTreasury('2027-01');assert.equal(next.previousClosingCents,after.treasury.closingCents);assert.deepEqual(next.previousBalances,after.treasury.balances);
+  return after;
+ };
+ await t.test('deleting positive and negative receipts removes only their own linked movement',async()=>{
+  await db.prepare("INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,source_key,notes) VALUES(1,'payment',123.45,'EGP','2026-12-15','sync-delete-manual','Same description')").run();
+  await save({...entry,id:crypto.randomUUID(),date:'2026-12-20',amountCents:12345,description:'Same description'});
+  await save({...entry,id:crypto.randomUUID(),date:'2026-12-20',amountCents:12345,description:'Same description',clientId:2});
+  for(const amountCents of [12345,-12345]){
+   const target={...entry,id:crypto.randomUUID(),date:'2026-12-15',amountCents,description:'Same description'};
+   await save(target);const before=await snapshotDeletion();
+   await save({action:'delete',id:target.id});const after=await assertDeleted(target.id,before);
+   assert.equal((await post({action:'delete',id:target.id,version:before.treasury.version})).status,409,'A replay with the original version cannot subtract twice');
+   assert.equal((await post({action:'delete',id:target.id,version:after.treasury.version})).status,409,'Deleting a missing UUID cannot touch another receipt');
+   assert.deepEqual(await snapshotDeletion(),after);
+  }
+ });
+ await t.test('a stale delete preserves a newly edited receipt and wrong-month deletes preserve all movements',async()=>{
+  const target={...entry,id:crypto.randomUUID(),date:'2026-12-18',amountCents:8751,clientId:2,methodId:cash.id};
+  await save(target);const staleVersion=treasury.version;
+  await save({...target,editing:true,amountCents:-8751});const before=await snapshotDeletion();
+  assert.equal((await post({action:'delete',id:target.id,version:staleVersion})).status,409);
+  const otherMonth=await post({action:'opening',month:'2027-02',version:0,amountCents:1000});assert.equal(otherMonth.status,200);
+  assert.equal((await post({action:'delete',month:'2027-02',id:target.id,version:otherMonth.data.version})).status,409);
+  assert.deepEqual(await readTreasury('2027-02'),otherMonth.data);
+  assert.deepEqual(await snapshotDeletion(),before);
+  await save({action:'delete',id:target.id});await assertDeleted(target.id,before);
+ });
+ await t.test('simultaneous deletes apply exactly once to cash and the client statement',async()=>{
+  const target={...entry,id:crypto.randomUUID(),date:'2026-12-19',amountCents:-4001};
+  await save(target);const before=await snapshotDeletion();
+  const body={action:'delete',id:target.id,version:treasury.version};
+  const results=await Promise.all([post(body),post(body)]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  await assertDeleted(target.id,before);
+ });
+ await t.test('a failed linked-receipt deletion restores both sides and leaves unrelated movements intact',async()=>{
+  const target={...entry,id:crypto.randomUUID(),date:'2026-12-17',amountCents:6251,clientId:2,methodId:cash.id};
+  await save(target);const before=await snapshotDeletion();
+  await db.prepare(`CREATE TRIGGER reject_sync_delete BEFORE DELETE ON client_financial_transactions WHEN OLD.source_key='treasury-payment:${target.id}' BEGIN SELECT RAISE(ABORT,'fixture rejected linked receipt deletion'); END`).run();
+  const originalError=console.error;let response;
+  try{console.error=()=>{};response=await post({action:'delete',id:target.id,version:treasury.version});}finally{console.error=originalError;await db.prepare('DROP TRIGGER reject_sync_delete').run();}
+  assert.equal(response.status,500);assert.deepEqual(await snapshotDeletion(),before,'The cash delete and month-version increment roll back if the linked delete fails');
+  await save({action:'delete',id:target.id});await assertDeleted(target.id,before);
  });
 });
