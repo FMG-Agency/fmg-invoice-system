@@ -96,6 +96,21 @@ test('treasury method balances remain a styled numeric section separate from fil
  await writeFile('work/finance-treasury-balances-long-review.pdf',new Uint8Array(multiPage.output('arraybuffer')));
 });
 
+test('negative expenses export in their own column with an increased closing balance',async()=>{
+ const entry={id:'returned-expense',date:'2026-12-03',kind:'expense',amountCents:-12550,description:'Expense returned',balanceCents:22550,methodId:1,methodName:'نقدي',categoryName:'مصروفات',subcategoryName:'عام'};
+ const state={month:'2026-12',openingSet:true,openingCents:10000,incomeCents:0,expenseCents:-12550,closingCents:22550,entries:[entry],clients:[],balances:[{methodId:1,methodName:'نقدي',openingCents:10000,incomeCents:0,expenseCents:-12550,closingCents:22550}]};
+ const source=treasuryReport(state,[entry],'December 2026','');
+ const workbook=await createFinanceWorkbook(source,assets);
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(await workbook.xlsx.writeBuffer());
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.getCell('H10').value,null);assert.equal(sheet.getCell('I10').value,-125.5);assert.equal(sheet.getCell('I10').type,ExcelJS.ValueType.Number);
+ assert.equal(sheet.getCell('J10').value,225.5);assert.equal(sheet.getCell('J11').value,225.5);assert.equal(sheet.getCell('G17').value,-125.5);assert.equal(sheet.getCell('I17').value,225.5);
+ const rendered=[],listener=['preProcessText',function(args){rendered.push(args.text);}];jsPDF.API.events.push(listener);
+ try{assert.equal((await createFinancePdf(source,assets)).getNumberOfPages(),1);}finally{jsPDF.API.events.splice(jsPDF.API.events.indexOf(listener),1);}
+ const texts=rendered.flat(Infinity).filter(value=>typeof value==='string');
+ assert.ok(texts.filter(value=>value==='-125.50').length>=4);assert.ok(texts.filter(value=>value==='225.50').length>=3);
+});
+
 test('negative treasury income exports as numeric red-parenthesized Excel and signed PDF values',async()=>{
  const entry={id:'negative-income',date:'2026-12-03',kind:'income',amountCents:-12550,description:'Income reversal',balanceCents:-2550,methodId:1,methodName:'نقدي',categoryName:'عملاء',subcategoryName:'تصوير'};
  const state={month:'2026-12',openingSet:true,openingCents:10000,incomeCents:-12550,expenseCents:0,closingCents:-2550,entries:[entry],clients:[],balances:[

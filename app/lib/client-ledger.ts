@@ -122,7 +122,11 @@ export async function getClientLedgerState(input: ClientLedgerQuery): Promise<Cl
   for (const row of transactions) {
     const type = s(row.type) as NonNullable<ClientLedgerEntry['transactionType']>;
     const treasury = s(row.source_key).startsWith('treasury-payment:');
-    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category), description: s(row.ledger_description) || s(row.notes) || ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type], debitCents: ['charge', 'refund'].includes(type) ? toCents(row.amount) : 0, creditCents: ['payment', 'credit'].includes(type) ? toCents(row.amount) : 0, sourceLabel: treasury ? (type === 'refund' ? 'Treasury refund' : 'Treasury receipt') : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
+    // A treasury income reversal reduces the credit column while keeping its original
+    // refund storage and net balance. Ordinary client refunds remain debit movements.
+    const treasurySettlement = treasury && type === 'refund';
+    const amount = toCents(row.amount);
+    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement ? 'تسوية' : ''), description: s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
   }
   const invoices: ClientLedgerInvoice[] = [];
   for (const row of documents) {

@@ -120,9 +120,8 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  await saveSigned(positive);assert.equal(signedState.incomeCents,7655);assert.equal(signedState.closingCents,107655);assert.deepEqual(signedState.entries.map(e=>e.balanceCents),[87655,107655]);
  const beforeInvalidSigned=JSON.stringify(signedState);
  for(const amountCents of [0,-100_000_000_001,100_000_000_001,-1.1,null,'-123'])assert.equal((await post({...signedEntry,id:crypto.randomUUID(),month:signedMonth,version:signedState.version,amountCents})).status,400);
- assert.equal((await post({...signedEntry,id:crypto.randomUUID(),month:signedMonth,version:signedState.version,kind:'expense',categoryId:expense,subcategoryId:expenseSub})).status,400,'Expenses cannot accept negative values');
  assert.equal(JSON.stringify((await get(signedMonth)).data),beforeInvalidSigned,'Invalid signed requests do not write cashbook or month version');
- await assert.rejects(()=>db.prepare("UPDATE treasury_entries SET kind='expense' WHERE id=?").bind(signedEntry.id).run(),/CHECK constraint/i,'The database also prevents a negative expense');
+ await assert.rejects(()=>db.prepare("UPDATE treasury_entries SET kind='expense' WHERE id=?").bind(signedEntry.id).run(),/CHECK constraint/i,'Changing kind requires resetting the original income sign');
  await assert.rejects(()=>db.prepare('UPDATE treasury_entries SET income_sign=0 WHERE id=?').bind(signedEntry.id).run(),/CHECK constraint/i);
  await saveSigned({...signedEntry,editing:true,amountCents:12345});
  let signedReceipts=await receiptRows(signedEntry.id);assert.equal(signedReceipts.length,1);assert.equal(signedReceipts[0].id,refund.id);assert.equal(signedReceipts[0].type,'payment');assert.equal(signedReceipts[0].amount,123.45);
@@ -146,4 +145,47 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  await saveSigned({...negativeEdit,postToClientAccount:true});assert.equal((await receiptRows(signedEntry.id))[0].type,'refund');assert.equal(signedState.expenseCents,0);
  await saveSigned({action:'delete',id:signedEntry.id});assert.deepEqual(await receiptRows(signedEntry.id),[]);assert.equal(signedState.closingCents,120000);assert.equal(signedState.incomeCents,20000);
  await saveSigned({...signedEntry,id:crypto.randomUUID(),clientId:null,amountCents:-50});assert.equal(signedState.incomeCents,19950,'Negative income without a client remains a normal signed cashbook entry');
+
+ // An expense correction is negative expense, increases cash, and never becomes client credit.
+ const expenseMonth='2027-07';
+ let expenseState=(await post({action:'opening',month:expenseMonth,version:0,amountCents:100000,balances:[{methodId:method,amountCents:100000}]})).data;
+ const saveExpense=async body=>{const result=await post({month:expenseMonth,version:expenseState.version,...body});assert.equal(result.status,200,JSON.stringify(result.data));expenseState=result.data;return result;};
+ const returnedExpense={...entry,id:crypto.randomUUID(),date:'2027-07-02',kind:'expense',categoryId:expense,subcategoryId:expenseSub,amountCents:-25001,workOrderId:null,postToClientAccount:true};
+ await saveExpense(returnedExpense);
+ assert.equal(expenseState.entries[0].amountCents,-25001);assert.equal(expenseState.entries[0].balanceCents,125001);
+ assert.equal(expenseState.expenseCents,-25001);assert.equal(expenseState.incomeCents,0);assert.equal(expenseState.closingCents,125001);
+ assert.equal(expenseState.entries[0].postToClientAccount,0);assert.deepEqual(await receiptRows(returnedExpense.id),[]);
+ assert.deepEqual(await db.prepare('SELECT amount_cents,income_sign,expense_sign FROM treasury_entries WHERE id=?').bind(returnedExpense.id).first(),{amount_cents:25001,income_sign:1,expense_sign:-1});
+ const ordinaryExpense={...returnedExpense,id:crypto.randomUUID(),date:'2027-07-03',methodId:signedMethod,amountCents:10000};
+ await saveExpense(ordinaryExpense);
+ const julyIncome={...entry,id:crypto.randomUUID(),date:'2027-07-04',amountCents:5000,workOrderId:null};
+ await saveExpense(julyIncome);
+ assert.deepEqual(expenseState.entries.map(e=>e.balanceCents),[125001,115001,120001]);assert.equal(expenseState.expenseCents,-15001);assert.equal(expenseState.incomeCents,5000);
+ assert.equal(expenseState.balances.find(b=>b.methodId===method).closingCents,130001);assert.equal(expenseState.balances.find(b=>b.methodId===signedMethod).closingCents,-10000);
+ for(const key of ['incomeCents','expenseCents','closingCents'])assert.equal(expenseState.balances.reduce((sum,b)=>sum+b[key],0),expenseState[key]);
+ const august=(await get('2027-08')).data;assert.equal(august.previousClosingCents,120001);assert.deepEqual(august.previousBalances,expenseState.balances);
+ const beforeInvalidExpense=JSON.stringify(expenseState);
+ for(const amountCents of [0,-1.1,-100_000_000_001,null])assert.equal((await post({...returnedExpense,id:crypto.randomUUID(),month:expenseMonth,version:expenseState.version,amountCents})).status,400);
+ assert.equal(JSON.stringify((await get(expenseMonth)).data),beforeInvalidExpense);
+ await assert.rejects(()=>db.prepare('UPDATE treasury_entries SET expense_sign=0 WHERE id=?').bind(returnedExpense.id).run(),/CHECK constraint/i);
+ await assert.rejects(()=>db.prepare("UPDATE treasury_entries SET kind='income' WHERE id=?").bind(returnedExpense.id).run(),/CHECK constraint/i,'Kind changes reset both signs together');
+ await saveExpense({...returnedExpense,editing:true,amountCents:25001});assert.equal(expenseState.expenseCents,35001);assert.equal(expenseState.closingCents,69999);
+ const expenseCorrection={...returnedExpense,editing:true,methodId:signedMethod,amountCents:-5000};
+ await saveExpense(expenseCorrection);assert.equal(expenseState.expenseCents,5000);assert.equal(expenseState.closingCents,100000);assert.deepEqual(await receiptRows(returnedExpense.id),[]);
+ assert.equal(expenseState.balances.find(b=>b.methodId===method).expenseCents,0);assert.equal(expenseState.balances.find(b=>b.methodId===signedMethod).expenseCents,5000);
+ const incomeCorrection={...expenseCorrection,kind:'income',categoryId:income,subcategoryId:incomeSub};
+ await saveExpense(incomeCorrection);assert.equal(expenseState.incomeCents,0);assert.equal(expenseState.expenseCents,10000);assert.equal(expenseState.closingCents,90000);assert.equal((await receiptRows(returnedExpense.id))[0].type,'refund');
+ assert.deepEqual(await db.prepare('SELECT income_sign,expense_sign FROM treasury_entries WHERE id=?').bind(returnedExpense.id).first(),{income_sign:-1,expense_sign:1});
+ const beforeKindFailure=JSON.stringify(expenseState),receiptBeforeKindFailure=await receiptRows(returnedExpense.id);
+ await db.prepare(`CREATE TRIGGER reject_expense_unlink BEFORE DELETE ON client_financial_transactions WHEN OLD.source_key='treasury-payment:${returnedExpense.id}' BEGIN SELECT RAISE(ABORT,'fixture unlink failure'); END`).run();
+ try{console.error=()=>{};failure=await post({...expenseCorrection,month:expenseMonth,version:expenseState.version});}finally{console.error=originalError;}
+ assert.equal(failure.status,500);assert.equal(JSON.stringify((await get(expenseMonth)).data),beforeKindFailure);assert.deepEqual(await receiptRows(returnedExpense.id),receiptBeforeKindFailure,'Failed kind change preserves the linked income receipt atomically');
+ await db.prepare('DROP TRIGGER reject_expense_unlink').run();
+ await saveExpense(expenseCorrection);assert.equal(expenseState.closingCents,100000);assert.equal(expenseState.incomeCents,5000);assert.equal(expenseState.expenseCents,5000);assert.deepEqual(await receiptRows(returnedExpense.id),[]);
+ assert.deepEqual(await db.prepare('SELECT income_sign,expense_sign FROM treasury_entries WHERE id=?').bind(returnedExpense.id).first(),{income_sign:1,expense_sign:-1});
+ const expenseVersion=expenseState.version;
+ const concurrentExpense=await Promise.all([post({...expenseCorrection,month:expenseMonth,version:expenseVersion}),post({...expenseCorrection,month:expenseMonth,version:expenseVersion})]);
+ assert.deepEqual(concurrentExpense.map(r=>r.status).sort(),[200,409]);expenseState=(await get(expenseMonth)).data;assert.equal(expenseState.closingCents,100000);
+ await saveExpense({action:'delete',id:returnedExpense.id});assert.equal(expenseState.closingCents,95000);assert.equal(expenseState.expenseCents,10000);
+ await saveExpense({action:'delete',id:ordinaryExpense.id});assert.equal(expenseState.closingCents,105000);assert.equal(expenseState.expenseCents,0);
 });

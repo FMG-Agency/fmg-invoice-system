@@ -87,5 +87,6 @@
 .dialog .amountSigns .signNegative { color:#8f2d28; background:#ffe4e1; border-color:#eaa29c; }
 .form .amountHint { margin:0; font-size:10px; line-height:1.7; }
 .form .negativeHint { color:#d46161; }
+.form .positiveHint { color:#27976b; }
 @media(max-width:700px) { .methodHeading { align-items:flex-start; flex-direction:column; gap:12px; } .methodHeading>button { width:100%; } }
 @media(max-width:600px) { .methodSection { padding:17px; border-radius:14px; } .methodHeading h3 { font-size:20px; } .methodGrid { gap:10px; } .methodCard { padding:16px; } .methodClosing { margin:15px 0; } .methodClosing>strong { font-size:26px; } .methodBreakdown dd { font-size:13px; } .openingFields>label { padding:12px; gap:10px; grid-template-columns:minmax(0,1fr) minmax(115px,45%); } .openingFields label strong { font-size:13px; } .openingTotal { padding:14px; } .openingTotal strong { font-size:21px; } }

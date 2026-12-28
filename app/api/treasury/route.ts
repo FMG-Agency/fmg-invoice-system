@@ -47,7 +47,6 @@ export async function POST(request:Request) {
     }
    }
    if(p.action==='save') {
-    if(p.kind==='expense'&&p.amountCents<0)return Response.json({error:'مبلغ المصروف لازم يكون أكبر من صفر.'},{status:400});
     if(!p.date.startsWith(p.month+'-'))return Response.json({error:'تاريخ الحركة لازم يكون داخل الشهر المختار.'},{status:400});
     if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first()||!await database.prepare('SELECT id FROM treasury_methods WHERE id=?').bind(p.methodId).first())return Response.json({error:'اختر تصنيفًا وطريقة دفع صحيحين.'},{status:400});
     if(!p.subcategoryId||!await database.prepare('SELECT id FROM treasury_subcategories WHERE id=? AND category_id=?').bind(p.subcategoryId,p.categoryId).first())return Response.json({error:'اختر تصنيفًا فرعيًا تابعًا للتصنيف الرئيسي. لو الصفحة قديمة اعمل تحديث.'},{status:400});
@@ -72,8 +71,8 @@ export async function POST(request:Request) {
    } else {
     if(p.editing) {
      statements.push(database.prepare('INSERT INTO treasury_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND month=?) THEN 1 ELSE 0 END').bind(p.id,p.month));
-     statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,subcategory_id=?,method_id=?,amount_cents=?,income_sign=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,Math.abs(p.amountCents),p.amountCents<0?-1:1,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
-    } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,income_sign,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,Math.abs(p.amountCents),p.amountCents<0?-1:1,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
+     statements.push(database.prepare(`UPDATE treasury_entries SET date=?,kind=?,category_id=?,subcategory_id=?,method_id=?,amount_cents=?,income_sign=?,expense_sign=?,description=?,party=?,reference=?,client_id=?,work_order_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND month=?`).bind(p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,Math.abs(p.amountCents),p.kind==='income'&&p.amountCents<0?-1:1,p.kind==='expense'&&p.amountCents<0?-1:1,p.description,p.party,p.reference,p.clientId,p.workOrderId,p.id,p.month));
+    } else statements.push(database.prepare(`INSERT INTO treasury_entries(id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,income_sign,expense_sign,description,party,reference,client_id,work_order_id,author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(p.id,p.month,p.date,p.kind,p.categoryId,p.subcategoryId,p.methodId,Math.abs(p.amountCents),p.kind==='income'&&p.amountCents<0?-1:1,p.kind==='expense'&&p.amountCents<0?-1:1,p.description,p.party,p.reference,p.clientId,p.workOrderId,session.displayName||session.username));
    }
    if(p.action==='save') {
     // New client receipts are posted once; existing historical cashbook entries stay unchanged

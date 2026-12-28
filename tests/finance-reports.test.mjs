@@ -87,6 +87,33 @@ test('negative income stays in the income column and reduces filtered and full-m
  assert.equal(filtered.sections[0].rows[1].income,-125.5);assert.equal(filtered.sections[0].rows[1].closing,-125.5);
  assert.equal(filtered.sections[0].totals.income,74.5);
 });
+test('negative expenses remain expenses and increase the full-month and payment-method closing balance',()=>{
+ const paid={id:'paid-expense',date:'2026-12-02',kind:'expense',amountCents:50000,description:'Paid expense',balanceCents:50000};
+ const returned={id:'returned-expense',date:'2026-12-03',kind:'expense',amountCents:-75000,description:'Expense returned',balanceCents:125000};
+ const state={month:'2026-12',openingSet:true,openingCents:100000,incomeCents:0,expenseCents:-25000,closingCents:125000,entries:[paid,returned],clients:[],balances:[
+  {methodId:1,methodName:'نقدي',openingCents:100000,incomeCents:0,expenseCents:-25000,closingCents:125000},
+ ]};
+ const full=treasuryReport(state,state.entries,'December 2026','');
+ assert.equal(full.rows[2].expense,-750);assert.equal(full.rows[2].income,null);assert.equal(full.rows[2].balance,1250);
+ assert.equal(full.summary.find(row=>row.label==='مصروفات الحركات الظاهرة').value,-250);
+ assert.equal(full.rows.at(-1).expense,-250);assert.equal(full.rows.at(-1).balance,1250);
+ const filtered=treasuryReport(state,[returned],'December 2026','Returned expense');
+ assert.equal(filtered.summary.find(row=>row.label==='مصروفات الحركات الظاهرة').value,-750);
+ assert.equal(filtered.summary.find(row=>row.label==='إيرادات الحركات الظاهرة').value,0);
+ assert.deepEqual(filtered.sections,full.sections);assert.equal(full.sections[0].totals.expense,-250);assert.equal(full.sections[0].totals.closing,1250);
+});
+
+test('client statement exports treasury settlements as negative credits without changing their balance effect',()=>{
+ const payment={date:'2026-12-02',category:'سداد',sourceLabel:'Treasury receipt',description:'Client payment',reference:'',paymentMethod:'نقدي',debitCents:0,creditCents:10000,balanceCents:0,isOpening:false};
+ const settlement={...payment,date:'2026-12-03',category:'تسوية',sourceLabel:'تسوية',description:'Income adjustment',creditCents:-2500,balanceCents:2500};
+ const adjusted={...account,openingCents:10000,debitCents:0,creditCents:7500,balanceCents:2500};
+ const report=clientStatementReport(adjusted,[payment,settlement],input);
+ assert.equal(report.rows[1].credit,-25);assert.equal(report.rows[1].debit,0);assert.equal(report.rows[1].balance,25);assert.match(report.rows[1].category,/تسوية/);
+ assert.equal(report.summary.find(row=>row.label==='دائن الحركات الظاهرة').value,75);assert.equal(report.summary.find(row=>row.label==='مدين الحركات الظاهرة').value,0);
+ const filtered=clientStatementReport(adjusted,[settlement],input);
+ assert.equal(filtered.summary.find(row=>row.label==='دائن الحركات الظاهرة').value,-25);assert.equal(filtered.summary.find(row=>row.label==='رصيد نهاية الفترة كاملة').value,25);
+});
+
 test('invoice export does not combine currencies or expose lifecycle status as account posting status',()=>{
  const invoices=[{id:1,code:'A',date:'2026-12-01',currency:'EGP',totalCents:10000,paidCents:2000,remainingCents:8000,status:'Sent',excluded:false},{id:2,code:'B',date:'2026-12-01',currency:'USD',totalCents:10000,paidCents:0,remainingCents:10000,status:'Draft',excluded:false}];
  const report=clientInvoicesReport(account,invoices);

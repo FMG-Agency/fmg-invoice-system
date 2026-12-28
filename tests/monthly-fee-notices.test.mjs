@@ -1,24 +1,28 @@
 import test,{before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 
 const originalFetch=globalThis.fetch;
 const priorEnv=Object.fromEntries(['TURSO_DATABASE_URL','TURSO_AUTH_TOKEN','VAPID_PUBLIC_KEY','VAPID_PRIVATE_KEY'].map(key=>[key,process.env[key]]));
 let number=0;
+const databaseClosers=[];
 before(async()=>{
   process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
   process.env.VAPID_PUBLIC_KEY='fixture-only';process.env.VAPID_PRIVATE_KEY='fixture-only';
   await mkdir('work',{recursive:true});
-  await build({stdin:{contents:"export * from './app/lib/monthly-fee-notices';export {database} from './app/lib/database';export {getNotificationsState} from './app/lib/notifications';",resolveDir:process.cwd()},outfile:'work/monthly-fee-notices-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'no-external-push',setup(b){
+  await build({stdin:{contents:"export * from './app/lib/monthly-fee-notices';export {database,closeNoticeFixtureDatabase} from './app/lib/database';export {getNotificationsState} from './app/lib/notifications';",resolveDir:process.cwd()},outfile:'work/monthly-fee-notices-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'no-external-push',setup(b){
+    b.onLoad({filter:/[\\/]app[\\/]lib[\\/]database\.ts$/},async({path})=>({contents:(await readFile(path,'utf8'))+'\nexport function closeNoticeFixtureDatabase(){client?.close();client=null;}\n',loader:'ts'}));
     b.onResolve({filter:/^@block65\/webcrypto-web-push$/},()=>({path:'push',namespace:'fixture'}));
     b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export async function buildPushPayload(input){return {method:"POST",body:input.data}}'}));
   }}]});
 });
-after(()=>{globalThis.fetch=originalFetch;for(const [key,value]of Object.entries(priorEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+// Close the real in-memory clients before native SQLite teardown on Windows.
+after(()=>{for(const close of databaseClosers)close();globalThis.fetch=originalFetch;for(const [key,value]of Object.entries(priorEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
 
 async function fixture(){
   const app=await import(`../work/monthly-fee-notices-test.mjs?fixture=${++number}`),db=app.database;
+  databaseClosers.push(app.closeNoticeFixtureDatabase);
   await db.batch([
     db.prepare('CREATE TABLE auth_users(id INTEGER PRIMARY KEY,active INTEGER,is_admin INTEGER,client_id INTEGER)'),
     db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT)'),

@@ -35,6 +35,11 @@ async function setupTreasury() {
     try {await database.prepare("ALTER TABLE treasury_entries ADD COLUMN income_sign INTEGER NOT NULL DEFAULT 1 CHECK(income_sign IN (-1,1) AND (kind='income' OR income_sign=1))").run();}
     catch(e){if(!/duplicate column name/i.test(String(e)))throw e;}
   }
+  // A separate sign extends existing signed-income databases without rebuilding their table.
+  if(!columns.results.some(c=>c.name==='expense_sign')) {
+    try {await database.prepare("ALTER TABLE treasury_entries ADD COLUMN expense_sign INTEGER NOT NULL DEFAULT 1 CHECK(expense_sign IN (-1,1) AND (kind='expense' OR expense_sign=1))").run();}
+    catch(e){if(!/duplicate column name/i.test(String(e)))throw e;}
+  }
   if(!columns.results.some(c=>c.name==='ledger_linked')) {
     try {await database.prepare('ALTER TABLE treasury_entries ADD COLUMN ledger_linked INTEGER NOT NULL DEFAULT 0').run();}
     catch(e){if(!/duplicate column name/i.test(String(e)))throw e;}
@@ -78,7 +83,7 @@ export async function treasuryState(month:string):Promise<TreasuryState> {
   // One transaction keeps the version, opening and entries from the same snapshot.
   const results=await database.batch([
     database.prepare('SELECT opening_cents AS openingCents,opening_set AS openingSet,version FROM treasury_months WHERE month=?').bind(month),
-    database.prepare(`SELECT e.id,e.month,e.date,e.kind,e.category_id AS categoryId,c.name AS categoryName,e.subcategory_id AS subcategoryId,COALESCE(s.name,'') AS subcategoryName,e.method_id AS methodId,m.name AS methodName,e.amount_cents*e.income_sign AS amountCents,e.description,e.party,e.reference,e.client_id AS clientId,e.work_order_id AS workOrderId,e.author,e.created_at AS createdAt,e.ledger_linked AS postToClientAccount FROM treasury_entries e JOIN treasury_categories c ON c.id=e.category_id LEFT JOIN treasury_subcategories s ON s.id=e.subcategory_id AND s.category_id=e.category_id JOIN treasury_methods m ON m.id=e.method_id WHERE e.month=? ORDER BY e.date,e.created_at,e.rowid`).bind(month),
+    database.prepare(`SELECT e.id,e.month,e.date,e.kind,e.category_id AS categoryId,c.name AS categoryName,e.subcategory_id AS subcategoryId,COALESCE(s.name,'') AS subcategoryName,e.method_id AS methodId,m.name AS methodName,e.amount_cents*e.income_sign*e.expense_sign AS amountCents,e.description,e.party,e.reference,e.client_id AS clientId,e.work_order_id AS workOrderId,e.author,e.created_at AS createdAt,e.ledger_linked AS postToClientAccount FROM treasury_entries e JOIN treasury_categories c ON c.id=e.category_id LEFT JOIN treasury_subcategories s ON s.id=e.subcategory_id AND s.category_id=e.category_id JOIN treasury_methods m ON m.id=e.method_id WHERE e.month=? ORDER BY e.date,e.created_at,e.rowid`).bind(month),
     database.prepare(`SELECT opening_cents AS openingCents FROM treasury_months WHERE month=? AND opening_set=1`).bind(prior),
     database.prepare('SELECT id,kind,name FROM treasury_categories ORDER BY id'),
     database.prepare('SELECT id,name FROM treasury_methods ORDER BY id'),
@@ -87,7 +92,7 @@ export async function treasuryState(month:string):Promise<TreasuryState> {
     database.prepare('SELECT id,category_id AS categoryId,name FROM treasury_subcategories ORDER BY id'),
     database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(month),
     database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(prior),
-    database.prepare('SELECT method_id AS methodId,kind,amount_cents*income_sign AS amountCents FROM treasury_entries WHERE month=?').bind(prior),
+    database.prepare('SELECT method_id AS methodId,kind,amount_cents*income_sign*expense_sign AS amountCents FROM treasury_entries WHERE month=?').bind(prior),
   ]);
   const row=results[0].rows[0];const opening=Number(row?.openingCents || 0);
   const methods=results[4].rows as unknown as TreasuryMethod[],entries=results[1].rows as unknown as Omit<TreasuryEntry,'balanceCents'>[];
