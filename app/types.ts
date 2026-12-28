@@ -735,6 +735,7 @@ export type ProductionWorkOrder = {
 
 export type ProductionState = {
   role: ProductionWorkflowRole;
+  canConvertInvoices?: boolean;
   canLinkExistingInvoices?: boolean;
   orders: ProductionWorkOrder[];
   clients: ProductionClientOption[];

@@ -168,6 +168,10 @@ function displayName(session: AuthSession) {
   return session.displayName.trim() || session.username;
 }
 
+function canConvertWorkOrderToInvoice(session: AuthSession) {
+  return session.isAdmin && session.clientId == null && !session.preview;
+}
+
 function canManageProductionDirectory(role: ProductionWorkflowRole) {
   return role === "production_manager" || role === "operation_manager" || role === "administrator";
 }
@@ -378,6 +382,7 @@ async function getProductionState(session: AuthSession): Promise<ProductionState
 
   return {
     role,
+    canConvertInvoices: canConvertWorkOrderToInvoice(session),
     canLinkExistingInvoices: canLinkExistingInvoices(session),
     orders,
     clients: role === "account_manager" || role === "operation_manager" || role === "administrator"
@@ -616,9 +621,15 @@ export async function POST(request: Request) {
     if (authError) return authError;
     const session = await getSession(request);
     if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
+    const payload = payloadSchema.parse(await request.json());
+    if (payload.action === "convertInvoice") {
+      if (session.preview) return accessDenied("Account view is read-only.");
+      if (!canConvertWorkOrderToInvoice(session)) return accessDenied("Only an administrator can convert a work order to an invoice.");
+      const origin = request.headers.get("origin");
+      if (origin && origin !== new URL(request.url).origin) return accessDenied("Invalid request origin.");
+    }
     await ensureProductionDatabase();
     const role = workflowRole(session);
-    const payload = payloadSchema.parse(await request.json());
 
     if (payload.action === "deleteCrew") {
       if (!canManageProductionDirectory(role)) return accessDenied("Only Production, Operations, or an administrator can delete crew members.");
@@ -780,7 +791,6 @@ export async function POST(request: Request) {
       if (payload.action === "unlinkInvoice") await unlinkInvoice(session, payload.id, payload.invoiceId);
       else await linkExistingInvoice(session, payload.id, payload.invoiceId);
     } else if (payload.action === "convertInvoice") {
-      if (role !== "account_manager" && role !== "administrator") return accessDenied("Only an Account Manager or administrator can create an invoice.");
       const order = (await getProductionState(session)).orders.find(order => order.id === payload.id);
       if (!order) return Response.json({error:"Work order not found."},{status:404});
       if (order.status !== "final_approved") return Response.json({error:"Complete the work-order details first."},{status:409});

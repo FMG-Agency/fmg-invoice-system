@@ -146,6 +146,26 @@ test('work-order conversions take current invoice numbers; creators survive edit
   assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM documents WHERE production_work_order_id=?').bind(order.id).first()).n,0);
   await call(app.production,{action:'managerEdit',id:order.id,data:{...scope,callTime:'13:00',options,productionNote:'',operationNote:''}});
   assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM documents WHERE production_work_order_id=?').bind(order.id).first()).n,0);
+  const conversionAdmin={...globalThis.documentTestSession};
+  const owningManager={...adminSession,isAdmin:false,roleLabel:'Account Manager',permissions:['production','invoices','all_data','finance']};
+  globalThis.documentTestSession=owningManager;
+  await call(app.production,{action:'managerEdit',id:order.id,data:{...scope,callTime:'13:00',options,productionNote:'',operationNote:''}});
+  assert.equal((await app.database.prepare('SELECT COUNT(*) AS n FROM documents WHERE production_work_order_id=?').bind(order.id).first()).n,0,'An owning manager edit must not create an invoice indirectly');
+  const conversionBeforeDenied={
+    order:await app.database.prepare('SELECT * FROM production_work_orders WHERE id=?').bind(order.id).first(),
+    counter:(await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,
+    documents:(await app.database.prepare('SELECT * FROM documents ORDER BY id').all()).results,
+    notices:(await app.database.prepare("SELECT * FROM system_notifications WHERE type='document_invoice_created' ORDER BY id").all()).results,
+  };
+  for(const session of [owningManager,{...owningManager,roleLabel:'Administrator'},{...conversionAdmin,preview:true},{...conversionAdmin,clientId:client.id}]){
+    globalThis.documentTestSession=session;
+    assert.equal((await app.production(request({action:'convertInvoice',id:order.id}))).status,403,'Only a real internal administrator can convert, even when invoice access or the Administrator title is present');
+    assert.deepEqual(await app.database.prepare('SELECT * FROM production_work_orders WHERE id=?').bind(order.id).first(),conversionBeforeDenied.order);
+    assert.equal((await app.database.prepare('SELECT counter FROM categories WHERE id=?').bind(category.id).first()).counter,conversionBeforeDenied.counter);
+    assert.deepEqual((await app.database.prepare('SELECT * FROM documents ORDER BY id').all()).results,conversionBeforeDenied.documents);
+    assert.deepEqual((await app.database.prepare("SELECT * FROM system_notifications WHERE type='document_invoice_created' ORDER BY id").all()).results,conversionBeforeDenied.notices,'Denied conversion cannot create a document alert');
+  }
+  globalThis.documentTestSession=conversionAdmin;
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:false,roleLabel:'Production Manager'};
   assert.equal((await app.production(request({action:'convertInvoice',id:order.id}))).status,403);
   globalThis.documentTestSession={...globalThis.documentTestSession,isAdmin:true,roleLabel:'Administrator'};

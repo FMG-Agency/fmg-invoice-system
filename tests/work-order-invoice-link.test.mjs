@@ -34,7 +34,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
   const admin={userId:1,username:'link-admin',displayName:'Link Administrator',roleLabel:'Administrator',isAdmin:true,permissions:[],clientId:null,employeeId:null};
   const owner={...admin,userId:2,username:'link-owner',displayName:'Link Owner',roleLabel:'Account Manager',isAdmin:false,permissions:['production','invoices']};
   const other={...owner,userId:3,username:'other-owner',displayName:'Other Owner'};
-  globalThis.workOrderInvoiceSessions={admin,owner,other,noDocuments:{...owner,permissions:['production']},allData:{...owner,permissions:['production','all_data']},noProduction:{...owner,permissions:['invoices']},viewer:{...owner,roleLabel:'Designer'},preview:{...admin,preview:true}};
+  globalThis.workOrderInvoiceSessions={admin,owner,other,noDocuments:{...owner,permissions:['production']},allData:{...owner,permissions:['production','all_data']},allDocumentPermissions:{...owner,permissions:['production','invoices','all_data']},adminLabel:{...owner,roleLabel:'Administrator',permissions:['production','invoices','all_data']},noProduction:{...owner,permissions:['invoices']},viewer:{...owner,roleLabel:'Designer'},preview:{...admin,preview:true},ownerPreview:{...owner,preview:true}};
   for(const session of [admin,owner,other]) await db.prepare("INSERT INTO auth_users(id,username,display_name,role_label,password_hash,password_salt,password_iterations,is_admin,permissions_json) VALUES(?,?,?,?,'fixture','fixture',1,?,?)").bind(session.userId,session.username,session.displayName,session.roleLabel,session.isAdmin?1:0,JSON.stringify(session.permissions)).run();
   const request=(url,body,session='admin')=>new Request('https://fixture.test'+url,{method:body===undefined?'GET':'POST',headers:{'x-test-session':session,'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
   const post=async(fn,body,session='admin')=>{const response=await fn(request('/api/production',body,session));return {status:response.status,data:await response.json()};};
@@ -108,6 +108,42 @@ test('existing invoice links enforce ownership and preserve document, financial 
     assert.equal((await get('/api/production','noDocuments')).data.canLinkExistingInvoices,false);
   });
 
+  await t.test('only a trusted administrator can convert an order, regardless of ownership, document access or account-view permissions',async()=>{
+    for(const [session,canConvert] of [['admin',true],['owner',false],['allData',false],['allDocumentPermissions',false],['adminLabel',false],['viewer',false],['preview',false],['ownerPreview',false],['client',false]]){
+      const response=await get('/api/production',session);
+      assert.equal(response.status,200,session+': '+JSON.stringify(response.data));
+      assert.equal(response.data.canConvertInvoices,canConvert,session);
+    }
+    const order=await createOrder();await complete(order);
+    const snapshot=async()=>({documents:(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,orders:(await db.prepare('SELECT * FROM production_work_orders ORDER BY id').all()).results,counters:await counters(),notices:await notifications(),payments:await payments(),blobWrites:globalThis.workOrderInvoiceBlobWrites});
+    const before=await snapshot();
+    for(const [session,expected] of [['none',401],['owner',403],['other',403],['noDocuments',403],['allData',403],['allDocumentPermissions',403],['adminLabel',403],['noProduction',403],['viewer',403],['client',403],['preview',403],['ownerPreview',403]]){
+      const result=await post(app.production,{action:'convertInvoice',id:order.id,isAdmin:true,roleLabel:'Administrator',session:{isAdmin:true}},session);
+      assert.equal(result.status,expected,session+': '+JSON.stringify(result.data));
+      assert.deepEqual(await snapshot(),before,session+' must not change documents, orders, counters, notifications or balances');
+    }
+    assert.equal((await post(app.production,{action:'convertInvoice',id:999999},'owner')).status,403,'Unauthorized callers cannot inspect whether the order exists');
+    const crossOrigin=request('/api/production',{action:'convertInvoice',id:order.id});
+    crossOrigin.headers.set('origin','https://untrusted.example');
+    assert.equal((await app.production(crossOrigin)).status,403);
+    assert.deepEqual(await snapshot(),before,'A rejected origin must not cause any conversion writes');
+
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'admin')).orders.find(row=>row.id===order.id);
+    assert.equal(converted.invoiceLinkKind,'converted');assert.ok(converted.draftInvoiceId);
+    assert.equal((await documentRow(converted.draftInvoiceId)).production_work_order_id,order.id);
+    const after=await snapshot();
+    assert.equal(after.documents.length,before.documents.length+1);
+    assert.equal(after.counters.categories.find(row=>row.id===media.id).counter,before.counters.categories.find(row=>row.id===media.id).counter+1);
+    assert.deepEqual(after.payments,before.payments,'Conversion alone must not post an invoice to the client ledger');
+    assert.equal((await post(app.production,{action:'convertInvoice',id:order.id},'owner')).status,403,'An already converted order remains admin-only');
+    assert.deepEqual(await snapshot(),after);
+    const repeated=(await ok(app.production,{action:'convertInvoice',id:order.id},'admin')).orders.find(row=>row.id===order.id);
+    assert.equal(repeated.draftInvoiceId,converted.draftInvoiceId);
+    const replay=await snapshot();
+    for(const key of ['documents','counters','notices','payments','blobWrites']) assert.deepEqual(replay[key],after[key],'Admin retry must not duplicate '+key);
+    assert.equal((await get('/api/production','owner')).data.canLinkExistingInvoices,true,'Account Managers retain existing invoice link and unlink access');
+  });
+
   await t.test('invalid and unauthorized links never alter documents, work orders, counters or notifications',async()=>{
     const before={documents:(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,orders:(await db.prepare('SELECT * FROM production_work_orders ORDER BY id').all()).results,counters:await counters(),notices:await notifications()};
     for(const [session,expected] of [['none',401],['noDocuments',403],['noProduction',403],['viewer',403],['client',403],['preview',403]]) assert.equal((await post(app.production,link(pendingOrder,eligible),session)).status,expected,session);
@@ -150,7 +186,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
     assert.deepEqual(await orderRow(pendingOrder.id),orderBefore);assert.deepEqual(await documentRow(eligible.id),invoiceBefore);
     await complete(pendingOrder);
     const counterBefore=await counters();
-    const convertedAgain=await ok(app.production,{action:'convertInvoice',id:pendingOrder.id},'owner');
+    const convertedAgain=await ok(app.production,{action:'convertInvoice',id:pendingOrder.id},'admin');
     assert.equal(convertedAgain.orders.find(row=>row.id===pendingOrder.id).invoiceLinkKind,'existing');
     assert.deepEqual(await documentRow(eligible.id),invoiceBefore);assert.deepEqual(await counters(),counterBefore);
   });
@@ -189,7 +225,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
     const order=await createOrder(),invoice=await createInvoice();await complete(order);
     const counterBefore=(await db.prepare('SELECT counter FROM categories WHERE id=?').bind(media.id).first()).counter;
     const countBefore=(await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count;
-    const results=await Promise.all([post(app.production,link(order,invoice),'owner'),post(app.production,{action:'convertInvoice',id:order.id},'owner')]);
+    const results=await Promise.all([post(app.production,link(order,invoice),'owner'),post(app.production,{action:'convertInvoice',id:order.id},'admin')]);
     assert.ok(results.every(result=>[200,409].includes(result.status)),JSON.stringify(results));
     const savedOrder=await orderRow(order.id);
     const attached=(await db.prepare('SELECT id FROM documents WHERE production_work_order_id=?').bind(order.id).all()).results;
@@ -234,7 +270,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
     const savedInvoice=await documentRow(invoice.id);
     await ok(app.save,{action:'deleteDocument',id:invoice.id});
     const originalTrash=(await app.listTrash()).find(item=>item.kind==='Invoices'&&item.title===invoice.generatedCode);assert.ok(originalTrash);
-    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'owner')).orders.find(row=>row.id===order.id);
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'admin')).orders.find(row=>row.id===order.id);
     assert.equal(converted.invoiceLinkKind,'converted');assert.notEqual(converted.draftInvoiceId,invoice.id);
     await assert.rejects(()=>app.restoreTrash(originalTrash.id),/Cannot restore|linked|already/i);
     assert.equal((await orderRow(order.id)).draft_invoice_id,converted.draftInvoiceId);
@@ -350,7 +386,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
 
   await t.test('unlinking a converted invoice stops automatic invoice synchronization and retains its current serial',async()=>{
     const order=await createOrder();await complete(order);
-    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'owner')).orders.find(row=>row.id===order.id);
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'admin')).orders.find(row=>row.id===order.id);
     assert.equal(converted.invoiceLinkKind,'converted');
     const invoice={id:converted.draftInvoiceId},saved=await documentRow(invoice.id),beforeCounters=await counters(),beforeNotices=await notifications(),beforeBlobWrites=globalThis.workOrderInvoiceBlobWrites;
     assert.equal(saved.status,'Draft');
@@ -381,7 +417,7 @@ test('existing invoice links enforce ownership and preserve document, financial 
 
   await t.test('an in-flight work-order edit cannot create a replacement invoice after its original invoice is unlinked',async()=>{
     const order=await createOrder();await complete(order);
-    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'owner')).orders.find(row=>row.id===order.id);
+    const converted=(await ok(app.production,{action:'convertInvoice',id:order.id},'admin')).orders.find(row=>row.id===order.id);
     const invoice={id:converted.draftInvoiceId},beforeCounters=await counters(),beforeCount=(await db.prepare('SELECT COUNT(*) AS count FROM documents').first()).count;
     const statementPrototype=Object.getPrototypeOf(db.prepare('SELECT 1')),originalFirst=statementPrototype.first;
     let resume,markReached,intercepted=false;

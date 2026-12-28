@@ -69,6 +69,7 @@ type OperationDraft = {
 
 const emptyState: ProductionState = {
   role: "viewer",
+  canConvertInvoices: false,
   orders: [],
   clients: [],
   catalog: [],
@@ -728,7 +729,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   }
 
   async function convertToInvoice(order: ProductionWorkOrder) {
-    if (saving || convertingOrderId !== null) return;
+    if (!state.canConvertInvoices || saving || convertingOrderId !== null) return;
     setConvertingOrderId(order.id);
     try {
       const nextState = await mutate({ action: "convertInvoice", id: order.id });
@@ -857,14 +858,14 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
             <div className={styles.invoiceOverview}>
               <div className={`${styles.invoiceStatus} ${order.draftInvoiceId ? styles.invoiceConverted : ""}`}>
                 <span className={styles.invoiceStatusIcon}>{order.draftInvoiceId ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
-                <span><strong>{order.draftInvoiceId ? order.invoiceLinkKind === "existing" ? "Linked to invoice" : "Converted to invoice" : "No invoice linked"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice linked" : finalApproved ? "Invoice number assigned when converted" : state.canLinkExistingInvoices ? "Link an existing invoice, or complete this order to create one" : "Complete and approve this order first"}</small></span>
+                <span><strong>{order.draftInvoiceId ? order.invoiceLinkKind === "existing" ? "Linked to invoice" : "Converted to invoice" : "No invoice linked"}</strong><small>{order.draftInvoiceId ? order.draftInvoiceCode || "Invoice linked" : finalApproved ? state.canConvertInvoices ? "Invoice number assigned when converted" : "Only an administrator can convert this order" : state.canLinkExistingInvoices ? "Link an existing invoice, or complete this order for administrator conversion" : "Complete and approve this order first"}</small></span>
               </div>
               {order.draftInvoiceId ? <div className={styles.invoiceActions}>
                 {onOpenDraftInvoice && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => onOpenDraftInvoice(order.draftInvoiceId!)}><ExternalLink size={15} /> Open invoice</button>}
                 {state.canLinkExistingInvoices && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction} ${styles.unlinkInvoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => setUnlinkingOrder(order)}><Unlink2 size={15} /> Unlink invoice</button>}
-              </div> : canCreate && <div className={styles.invoiceActions}>
+              </div> : (state.canConvertInvoices || state.canLinkExistingInvoices) && <div className={styles.invoiceActions}>
                 {state.canLinkExistingInvoices && <button type="button" className={`${styles.previewButton} ${styles.invoiceAction}`} disabled={saving || convertingOrderId !== null} onClick={() => setLinkingOrder(order)}><Link2 size={15} /> Link existing invoice</button>}
-                <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>
+                {state.canConvertInvoices && <button type="button" className={`${styles.completeButton} ${styles.invoiceAction}`} disabled={!finalApproved || saving || convertingOrderId !== null} onClick={() => void convertToInvoice(order)}>{convertingOrderId === order.id ? <><LoaderCircle className={styles.convertingIcon} size={15} /> Converting…</> : <><FileCheck2 size={15} /> Convert to invoice</>}</button>}
               </div>}
             </div>
           </header>
