@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import {mkdir} from 'node:fs/promises';
 await mkdir('work/finance-reports-test',{recursive:true});
 await build({entryPoints:['app/lib/finance-reports.ts'],outfile:'work/finance-reports-test/reports.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
-const {clientAccountsReport,clientStatementReport,clientPlansReport,clientInvoicesReport,treasuryReport}=await import('../work/finance-reports-test/reports.mjs');
+const {clientAccountsReport,clientStatementReport,clientPlansReport,clientInvoicesReport,treasuryReport,treasuryTransfersReport}=await import('../work/finance-reports-test/reports.mjs');
 const account={clientId:9,name:'عميل تجريبي',status:'active',agencyKey:'fmg',activity:'Test',paymentSchedule:'Monthly',monthlyFeeCents:12345,openingCents:50000,debitCents:80000,creditCents:30000,balanceCents:100000,annualPlanCents:10000};
 const input={year:2026,currency:'EGP',periodLabel:'December 2026',filterLabel:'بحث: تصوير'};
 test('account export preserves current order, filtered totals and numeric currency units',()=>{
@@ -120,4 +120,34 @@ test('invoice export does not combine currencies or expose lifecycle status as a
  assert.equal(report.summary.length,2);assert.equal(report.summary[0].value,100);assert.equal(report.summary[1].value,100);
  assert.equal(report.currency,'عملات متعددة');assert.equal(clientInvoicesReport(account,[invoices[1]]).currency,'USD');
  assert.equal(report.rows[0].account,'مضافة للحساب');assert.equal(report.rows[1].account,'غير مضافة للحساب');
+});
+
+test('internal transfer exports reconcile wallet balances without adding cashbook revenue or expenses',()=>{
+ const transfers=[
+  {id:'one',month:'2026-12',date:'2026-12-05',fromMethodId:2,fromMethodName:'InstaPay',toMethodId:1,toMethodName:'نقدي',amountCents:250000,note:'سحب نقدي',reference:'T-1',author:'Admin',createdAt:'2026-12-05 11:30:00',cancelledAt:null,cancelledBy:'',cancellationReason:''},
+  {id:'cancelled',month:'2026-12',date:'2026-12-04',fromMethodId:1,fromMethodName:'نقدي',toMethodId:2,toMethodName:'InstaPay',amountCents:10000,note:'Wrong direction',reference:'',author:'Admin',createdAt:'2026-12-04T10:00:00Z',cancelledAt:'2026-12-05T10:00:00Z',cancelledBy:'Admin',cancellationReason:'اتجاه غير صحيح'},
+ ];
+ const state={month:'2026-12',openingSet:true,openingCents:1000000,incomeCents:20000,expenseCents:-5000,closingCents:1025000,entries:[],clients:[],transfers,balances:[
+  {methodId:1,methodName:'نقدي',openingCents:400000,incomeCents:0,expenseCents:-5000,transferInCents:250000,transferOutCents:0,closingCents:655000},
+  {methodId:2,methodName:'InstaPay',openingCents:600000,incomeCents:20000,expenseCents:0,transferInCents:0,transferOutCents:250000,closingCents:370000},
+ ]};
+ const before=JSON.stringify(state);
+ const report=treasuryReport(state,[],'December 2026','No visible income');
+ assert.equal(report.rows.length,2,'only opening/closing are ordinary entries');
+ assert.equal(report.rows.at(-1).income,200);assert.equal(report.rows.at(-1).expense,-50);assert.equal(report.rows.at(-1).balance,10250);
+ assert.equal(report.summary.find(item=>item.label==='إيرادات الحركات الظاهرة').value,0);
+ const wallets=report.sections[0];
+ for(const row of wallets.rows)assert.equal(row.opening+row.income-row.expense+row.transferIn-row.transferOut,row.closing);
+ assert.equal(wallets.totals.transferIn,2500);assert.equal(wallets.totals.transferOut,2500);
+ assert.equal(wallets.rows.reduce((sum,row)=>sum+row.closing,0),state.closingCents/100);
+ assert.equal(report.sections[1].rows.length,2,'full-month history survives cashbook filters');
+ assert.match(report.sections[1].rows[1].status,/ملغي.*اتجاه غير صحيح/);
+ assert.ok(report.sections.every(section=>section.columns.length<=report.columns.length));
+ const history=treasuryTransfersReport(state,transfers,'December 2026');
+ assert.equal(history.rows[0].amount,2500);assert.equal(history.rows[0].from,'InstaPay');assert.equal(history.rows[0].to,'نقدي');
+ assert.equal(history.rows[0].createdAt,'05/12/2026, 13:30','SQL UTC timestamps displayed in Cairo');
+ assert.equal(history.summary[0].value,1);assert.equal(history.summary[1].value,2500);assert.equal(history.summary[2].value,1);assert.equal(history.summary[3].value,0);
+ const filtered=treasuryTransfersReport(state,[transfers[1]],'December 2026');
+ assert.equal(filtered.rows.length,1);assert.equal(filtered.summary[1].value,0,'cancelled amounts never counted as active');
+ assert.equal(JSON.stringify(state),before,'report mapping is read only');
 });

@@ -88,5 +88,65 @@
 .form .amountHint { margin:0; font-size:10px; line-height:1.7; }
 .form .negativeHint { color:#d46161; }
 .form .positiveHint { color:#27976b; }
+.methodTransfers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:13px 0 0; padding-top:12px; border-top:1px dashed var(--line); }
+.methodTransfers>div { display:grid; gap:5px; min-width:0; }
+.methodTransfers dt { color:var(--muted); font-size:10px; }
+.methodTransfers dd { margin:0; font-size:12px; font-weight:650; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.ledgerTabs { display:flex; gap:7px; padding:0 24px 15px; border-bottom:1px solid var(--line); margin-bottom:18px; flex-wrap:wrap; }
+.workspace .ledgerTabs button { padding:9px 12px; border-color:transparent; background:transparent; font-size:12px; color:var(--muted); }
+.ledgerTabs button>span { min-width:21px; padding:2px 6px; border-radius:6px; background:var(--surface-2); font-size:10px; color:var(--ink); }
+.workspace .ledgerTabs .ledgerTabActive { background:color-mix(in srgb,var(--yellow) 10%,var(--surface)); border-color:color-mix(in srgb,var(--yellow) 30%,var(--line)); color:var(--ink); }
+.transferHistoryIntro { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin:0 24px 18px; padding:15px; border:1px solid var(--line); border-radius:12px; background:var(--surface-2); }
+.transferHistoryIntro>span { display:grid; place-items:center; flex:0 0 37px; width:37px; height:37px; border-radius:10px; background:var(--yellow); color:#171717; }
+.transferHistoryIntro>div { flex:1 1 220px; min-width:0; }
+.transferHistoryIntro strong { font-size:13px; }
+.transferHistoryIntro p { margin:5px 0 0; color:var(--muted); font-size:11px; line-height:1.8; }
+.transferHistoryIntro button { font-size:11px; }
+.transferFilters { display:grid; grid-template-columns:minmax(0,1fr) minmax(180px,230px); gap:10px; padding:0 24px 16px; }
+.transferScroll table { min-width:1120px; }
+.transferScroll td { max-width:260px; }
+.transferRoute { display:flex; align-items:center; gap:13px; min-width:185px; }
+.transferRoute>span { display:grid; gap:4px; }
+.transferRoute small { color:var(--muted); font-size:9px; }
+.transferRoute strong { font-size:12px; }
+.transferRoute>svg { color:var(--muted); }
+.transferNote>strong,.transferCancellationReason { white-space:pre-wrap; overflow-wrap:anywhere; }
+.transferActiveBadge,.transferCancelledBadge { display:inline-flex; align-items:center; gap:5px; width:fit-content; padding:4px 8px; border-radius:6px; font-size:10px; font-weight:750; }
+.transferActiveBadge { color:#27976b; background:#27976b14; }
+.transferCancelledBadge { color:var(--muted); background:var(--surface-2); border:1px solid var(--line); }
+.transferCancelledRow { color:var(--muted); }
+.workspace .cancelTransferButton { min-height:32px; padding:7px 9px; color:#c45d57; font-size:10px; white-space:nowrap; }
+.transferFields { display:grid; gap:18px; margin:0; padding:0; border:0; min-width:0; }
+.transferDirection { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px; align-items:end; }
+.dialog .swapTransfer { height:43px; min-width:43px; padding:9px; background:var(--surface-2); }
+.transferForm textarea { width:100%; min-width:0; padding:11px 12px; border:1px solid var(--line); border-radius:9px; background:var(--surface-2); color:var(--ink); resize:vertical; font:inherit; font-size:13px; line-height:1.7; }
+.transferForm textarea:focus-visible { outline:2px solid var(--yellow); outline-offset:2px; }
+.form .transferIntro { color:var(--muted); font-size:12px; line-height:1.9; }
+.transferAvailability { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:9px; padding:13px 15px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); }
+.transferAvailability>span { color:var(--muted); font-size:11px; line-height:1.7; }
+.transferAvailability strong { font-size:17px; font-variant-numeric:tabular-nums; }
+.transferAvailability strong small { font-size:9px; font-weight:500; color:var(--muted); }
+.form p.transferValidation { color:#c45d57; font-size:12px; }
+.transferPreview { padding:16px; border:1px solid color-mix(in srgb,var(--yellow) 30%,var(--line)); border-radius:13px; background:color-mix(in srgb,var(--yellow) 4%,var(--surface)); }
+.transferPreviewHeading { display:flex; justify-content:space-between; gap:10px; margin-bottom:13px; }
+.transferPreviewHeading>span { font-size:12px; font-weight:750; }
+.transferPreviewHeading>small { color:var(--muted); font-size:10px; }
+.transferPreviewGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.transferPreviewGrid>article { min-width:0; padding:13px; border:1px solid var(--line); border-radius:11px; background:var(--surface); }
+.transferPreviewGrid article>span { display:block; margin-bottom:12px; font-size:13px; font-weight:750; overflow-wrap:anywhere; }
+.transferPreviewGrid article>div,.transferPreviewGrid article>strong { display:flex; justify-content:space-between; flex-wrap:wrap; gap:7px; margin-top:8px; font-size:12px; font-variant-numeric:tabular-nums; }
+.transferPreviewGrid article>div>small,.transferPreviewGrid article>strong>small { font-size:10px; color:var(--muted); font-weight:500; }
+.transferPreviewGrid article>strong { border-top:1px solid var(--line); padding-top:10px; font-size:15px; }
+.transferPreviewGrid bdi { overflow-wrap:anywhere; }
+.form .transferPreview>footer { justify-content:space-between; align-items:center; flex-wrap:wrap; gap:9px; margin-top:14px; padding-top:13px; }
+.transferPreview footer>span { color:var(--muted); font-size:11px; }
+.transferPreview footer>strong { font-size:17px; }
+.transferPreview footer small { color:var(--muted); font-size:9px; font-weight:500; }
+.cancelTransferSummary { display:flex; gap:13px; align-items:center; padding:16px; border:1px solid #d4616155; border-radius:12px; background:#d4616108; }
+.cancelTransferSummary>span { display:grid; place-items:center; flex:0 0 43px; width:43px; height:43px; border-radius:11px; color:#c45d57; background:#d4616114; }
+.cancelTransferSummary strong { font-size:22px; }
+.cancelTransferSummary p { margin:5px 0 0; }
+.dialog .cancelTransferConfirm { color:#fff; background:#a8433d; border-color:#a8433d; }
+@media(max-width:600px) { .ledgerTabs { padding:0 18px 13px; gap:5px; } .workspace .ledgerTabs button { flex:1 1 auto; font-size:11px; padding:8px; } .transferHistoryIntro { margin:0 18px 15px; padding:13px; } .transferFilters { padding:0 18px 14px; grid-template-columns:1fr; } .transferDirection { gap:8px; } .transferPreview { padding:13px; } .transferPreviewGrid { gap:9px; } .transferPreviewGrid>article { padding:11px; } .transferPreviewGrid article>strong { font-size:13px; } .transferForm textarea { font-size:16px; } .transferPreviewHeading { flex-wrap:wrap; } }
 @media(max-width:700px) { .methodHeading { align-items:flex-start; flex-direction:column; gap:12px; } .methodHeading>button { width:100%; } }
 @media(max-width:600px) { .methodSection { padding:17px; border-radius:14px; } .methodHeading h3 { font-size:20px; } .methodGrid { gap:10px; } .methodCard { padding:16px; } .methodClosing { margin:15px 0; } .methodClosing>strong { font-size:26px; } .methodBreakdown dd { font-size:13px; } .openingFields>label { padding:12px; gap:10px; grid-template-columns:minmax(0,1fr) minmax(115px,45%); } .openingFields label strong { font-size:13px; } .openingTotal { padding:14px; } .openingTotal strong { font-size:21px; } }

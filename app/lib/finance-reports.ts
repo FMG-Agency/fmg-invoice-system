@@ -1,6 +1,6 @@
-import type { FinanceReport } from "./finance-export";
+import type { FinanceReport, FinanceReportSection } from "./finance-export";
 import type { ClientLedgerAccount, ClientLedgerEntry, ClientLedgerInvoice, ClientLedgerPlan, LedgerClientStatus } from "./client-ledger-types";
-import type { TreasuryEntry, TreasuryState } from "./treasury";
+import type { TreasuryEntry, TreasuryState, TreasuryTransfer } from "./treasury";
 
 const statusLabels: Record<LedgerClientStatus, string> = { active: "نشط", inactive: "غير نشط", hold: "موقوف مؤقتًا", prospect: "عميل محتمل", shoot: "تصوير" };
 const agencyName = (key: string) => key === "digital_empire" ? "The Digital Empire" : key === "fmg" ? "FMG Agency" : key || "—";
@@ -81,7 +81,74 @@ export function clientInvoicesReport(account: ClientLedgerAccount, invoices: Cli
   };
 }
 
+const recordedInCairo = (value: string) => {
+  if (!value) return "—";
+  const date = new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(value) ? value : `${value.replace(" ", "T")}Z`);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+};
+
+function transferHistoryTable(transfers: TreasuryTransfer[]): Pick<FinanceReport, "columns" | "rows"> {
+  return {
+    columns: [
+      { key: "date", label: "تاريخ التحويل", type: "date", width: .9 },
+      { key: "from", label: "من", width: .8 }, { key: "to", label: "إلى", width: .8 },
+      { key: "amount", label: "المبلغ EGP", type: "money", width: 1 },
+      { key: "note", label: "ملاحظة / مرجع", width: 1.5 },
+      { key: "author", label: "سجّله", width: .9 },
+      { key: "createdAt", label: "وقت التسجيل · القاهرة", width: 1.3 },
+      { key: "status", label: "الحالة / تفاصيل الإلغاء", width: 1.8 },
+    ],
+    rows: transfers.map(transfer => ({
+      date: transfer.date, from: transfer.fromMethodName, to: transfer.toMethodName,
+      amount: transfer.amountCents / 100, note: [transfer.note, transfer.reference].filter(Boolean).join("\n") || "—",
+      author: transfer.author, createdAt: recordedInCairo(transfer.createdAt),
+      status: transfer.cancelledAt ? ["ملغي", transfer.cancellationReason, transfer.cancelledBy, recordedInCairo(transfer.cancelledAt)].filter(Boolean).join(" · ") : "مُسجّل",
+    })),
+  };
+}
+
+export function treasuryTransfersReport(state: TreasuryState, transfers: TreasuryTransfer[], periodLabel: string): FinanceReport {
+  const active = transfers.filter(transfer => !transfer.cancelledAt);
+  return {
+    title: "الخزنة · سجل التحويلات الداخلية", subtitle: `${periodLabel} · ${transfers.length} تحويل ظاهر`,
+    filename: `FMG-Treasury-Transfers-${state.month}`, currency: "EGP", landscape: true,
+    ...transferHistoryTable(transfers),
+    summary: [
+      { label: "التحويلات المسجلة الظاهرة", value: active.length, type: "number" },
+      { label: "مجموع مبالغ التحويلات المسجلة", value: sum(active, transfer => transfer.amountCents), type: "money" },
+      { label: "التحويلات الملغاة الظاهرة", value: transfers.length - active.length, type: "number" },
+      { label: "أثر التحويلات على إجمالي الخزنة", value: 0, type: "money" },
+    ],
+    footer: "التحويل الداخلي ينقل الرصيد بين وسائل الدفع ولا يمثل إيرادًا أو مصروفًا. التحويلات الملغاة محفوظة للمراجعة ومستبعدة من الأرصدة. وقت التسجيل والإلغاء بتوقيت القاهرة.",
+  };
+}
+
 export function treasuryReport(state: TreasuryState, entries: TreasuryEntry[], periodLabel: string, filterLabel: string): FinanceReport {
+  const includeTransfers = state.transfers !== undefined || state.balances?.some(balance => balance.transferInCents !== undefined || balance.transferOutCents !== undefined);
+  const sections: FinanceReportSection[] = [];
+  if (state.balances?.length) sections.push({
+    title: "أرصدة وسائل الدفع · الشهر كاملًا",
+    subtitle: `${periodLabel} · EGP · تشمل جميع حركات الشهر ولا تتأثر بالفلاتر`,
+    columns: [
+      { key: "method", label: "وسيلة الدفع", width: 1.8 },
+      { key: "opening", label: "الرصيد الافتتاحي", type: "money" },
+      { key: "income", label: "الإيرادات", type: "money" },
+      { key: "expense", label: "المصروفات", type: "money" },
+      ...(includeTransfers ? [
+        { key: "transferIn", label: "تحويلات واردة", type: "money" as const },
+        { key: "transferOut", label: "تحويلات صادرة", type: "money" as const },
+      ] : []),
+      { key: "closing", label: "الرصيد الختامي", type: "money" },
+    ],
+    rows: state.balances.map(balance => ({ method: balance.methodName || "غير موزع", opening: balance.openingCents / 100, income: balance.incomeCents / 100, expense: balance.expenseCents / 100, ...(includeTransfers ? { transferIn: (balance.transferInCents || 0) / 100, transferOut: (balance.transferOutCents || 0) / 100 } : {}), closing: balance.closingCents / 100 })),
+    totals: { method: "إجمالي الخزنة للشهر", opening: state.openingCents / 100, income: state.incomeCents / 100, expense: state.expenseCents / 100, ...(includeTransfers ? { transferIn: sum(state.balances, balance => balance.transferInCents || 0), transferOut: sum(state.balances, balance => balance.transferOutCents || 0) } : {}), closing: state.closingCents / 100 },
+  });
+  if (state.transfers?.length) sections.push({
+    title: "سجل التحويلات الداخلية · الشهر كاملًا",
+    subtitle: `${periodLabel} · جميع تحويلات الشهر مستقلة عن فلاتر الإيرادات والمصروفات · وقت التسجيل بتوقيت القاهرة`,
+    ...transferHistoryTable(state.transfers),
+  });
   return {
     title: "الخزنة · كشف الحركات", subtitle: `${periodLabel} · EGP · ${entries.length} حركة ظاهرة${filterLabel ? ` · ${filterLabel}` : ""}`, filename: `FMG-Treasury-${state.month}`, currency: "EGP", landscape: true,
     columns: [
@@ -100,19 +167,7 @@ export function treasuryReport(state: TreasuryState, entries: TreasuryEntry[], p
       { label: "مصروفات الحركات الظاهرة", value: sum(entries.filter(entry => entry.kind === "expense"), entry => entry.amountCents), type: "money" },
       { label: "رصيد آخر الشهر كاملًا", value: state.closingCents / 100, type: "money" },
     ],
-    sections: state.balances?.length ? [{
-      title: "أرصدة وسائل الدفع · الشهر كاملًا",
-      subtitle: `${periodLabel} · EGP · تشمل جميع حركات الشهر ولا تتأثر بالفلاتر`,
-      columns: [
-        { key: "method", label: "وسيلة الدفع", width: 1.8 },
-        { key: "opening", label: "الرصيد الافتتاحي", type: "money" },
-        { key: "income", label: "الإيرادات", type: "money" },
-        { key: "expense", label: "المصروفات", type: "money" },
-        { key: "closing", label: "الرصيد الختامي", type: "money" },
-      ],
-      rows: state.balances.map(balance => ({ method: balance.methodName || "غير موزع", opening: balance.openingCents / 100, income: balance.incomeCents / 100, expense: balance.expenseCents / 100, closing: balance.closingCents / 100 })),
-      totals: { method: "إجمالي الخزنة للشهر", opening: state.openingCents / 100, income: state.incomeCents / 100, expense: state.expenseCents / 100, closing: state.closingCents / 100 },
-    }] : undefined,
-    footer: "تم تصدير الحركات الظاهرة فقط وبنفس ترتيبها. الرصيد بعد كل حركة يشمل جميع الحركات السابقة. صف الرصيد الختامي وإجمالياته وأرصدة وسائل الدفع للشهر كاملًا؛ إجماليات الحركات الظاهرة موضحة منفصلة.",
+    sections: sections.length ? sections : undefined,
+    footer: "تم تصدير الحركات الظاهرة فقط وبنفس ترتيبها. الرصيد بعد كل حركة يشمل جميع الحركات السابقة. صف الرصيد الختامي وإجمالياته وأرصدة وسائل الدفع وسجل التحويلات للشهر كاملًا؛ إجماليات الحركات الظاهرة موضحة منفصلة. التحويلات الداخلية لا تغيّر إجمالي الخزنة أو الإيرادات والمصروفات.",
   };
 }

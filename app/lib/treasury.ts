@@ -1,14 +1,16 @@
 import { database } from './database';
 import categoryTemplate from '../data/treasury-categories.json';
 import { ensureClientAccountsDatabase } from './client-accounts';
+import { ensureTreasuryTransfers,treasuryTransfersSelect } from './treasury-transfers';
 
 export type TreasuryKind = 'income' | 'expense';
 export type TreasuryCategory = {id:number;kind:TreasuryKind;name:string};
 export type TreasurySubcategory = {id:number;categoryId:number;name:string};
 export type TreasuryMethod = {id:number;name:string};
-export type TreasuryBalance = {methodId:number|null;methodName:string;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number};
+export type TreasuryBalance = {methodId:number|null;methodName:string;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;transferInCents?:number;transferOutCents?:number};
+export type TreasuryTransfer = {id:string;month:string;date:string;fromMethodId:number;fromMethodName:string;toMethodId:number;toMethodName:string;amountCents:number;note:string;reference:string;author:string;createdAt:string;cancelledAt:string|null;cancelledBy:string;cancellationReason:string};
 export type TreasuryEntry = {id:string;month:string;date:string;kind:TreasuryKind;categoryId:number;categoryName:string;subcategoryId:number|null;subcategoryName:string;methodId:number;methodName:string;amountCents:number;description:string;party:string;reference:string;clientId:number|null;workOrderId:number|null;author:string;createdAt:string;balanceCents:number;postToClientAccount?:boolean};
-export type TreasuryState = {month:string;version:number;openingSet:boolean;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;balances:TreasuryBalance[];previousMonth:string;previousClosingCents:number|null;previousBalances:TreasuryBalance[]|null;entries:TreasuryEntry[];categories:TreasuryCategory[];subcategories:TreasurySubcategory[];methods:TreasuryMethod[];clients:{id:number;name:string}[];orders:{id:number;clientId:number;name:string}[]};
+export type TreasuryState = {month:string;version:number;openingSet:boolean;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number;balances:TreasuryBalance[];previousMonth:string;previousClosingCents:number|null;previousBalances:TreasuryBalance[]|null;entries:TreasuryEntry[];transfers?:TreasuryTransfer[];categories:TreasuryCategory[];subcategories:TreasurySubcategory[];methods:TreasuryMethod[];clients:{id:number;name:string}[];orders:{id:number;clientId:number;name:string}[]};
 let ready:Promise<void>|null=null;
 export async function ensureTreasury() {
   ready ??= setupTreasury();
@@ -59,6 +61,7 @@ async function setupTreasury() {
   statements.push(database.prepare(`UPDATE treasury_entries SET subcategory_id=(SELECT s.id FROM treasury_subcategories s JOIN treasury_categories c ON c.id=s.category_id WHERE s.category_id=treasury_entries.category_id AND s.name=CASE WHEN c.kind='income' AND c.name='عملاء' THEN 'عملاء' WHEN c.kind='income' AND c.name='انتاج' THEN 'عملاء ( Project )' ELSE 'عام' END LIMIT 1) WHERE subcategory_id IS NULL AND ${pending}`));
   statements.push(database.prepare("INSERT OR IGNORE INTO treasury_migrations(name) VALUES ('category-hierarchy-v1')"));
   await database.batch(statements);
+  await ensureTreasuryTransfers();
 }
 export function previousMonth(month:string) { const [y,m]=month.split('-').map(Number);return new Date(Date.UTC(y,m-2,1)).toISOString().slice(0,7); }
 export function calculateTreasury(opening:number,entries:Omit<TreasuryEntry,'balanceCents'>[]) {
@@ -67,14 +70,15 @@ export function calculateTreasury(opening:number,entries:Omit<TreasuryEntry,'bal
   return {entries:rows,incomeCents:income,expenseCents:expense,closingCents:balance};
 }
 /** Old opening balances stay unallocated until an explicit breakdown is saved. */
-export function calculateTreasuryBalances(opening:number,methods:TreasuryMethod[],allocations:{methodId:number;amountCents:number}[],entries:Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[]):TreasuryBalance[] {
+export function calculateTreasuryBalances(opening:number,methods:TreasuryMethod[],allocations:{methodId:number;amountCents:number}[],entries:Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[],transfers:Pick<TreasuryTransfer,'fromMethodId'|'toMethodId'|'amountCents'|'cancelledAt'>[]=[]):TreasuryBalance[] {
   const allocated=new Map(allocations.map(row=>[Number(row.methodId),Number(row.amountCents)]));
   const balances: TreasuryBalance[]=methods.map(method=>({methodId:method.id,methodName:method.name,openingCents:allocated.get(method.id)||0,incomeCents:0,expenseCents:0,closingCents:allocated.get(method.id)||0}));
   const unallocated:TreasuryBalance={methodId:null,methodName:'غير موزع',openingCents:opening-balances.reduce((sum,row)=>sum+row.openingCents,0),incomeCents:0,expenseCents:0,closingCents:0};
   const byMethod=new Map(balances.map(row=>[row.methodId,row]));
   for(const entry of entries){const balance=byMethod.get(Number(entry.methodId)) || unallocated;if(entry.kind==='income')balance.incomeCents+=Number(entry.amountCents);else balance.expenseCents+=Number(entry.amountCents);}
+  for(const transfer of transfers){if(transfer.cancelledAt!==null)continue;const from=byMethod.get(Number(transfer.fromMethodId)),to=byMethod.get(Number(transfer.toMethodId));if(from)from.transferOutCents=(from.transferOutCents||0)+Number(transfer.amountCents);if(to)to.transferInCents=(to.transferInCents||0)+Number(transfer.amountCents);}
   balances.push(unallocated);
-  for(const balance of balances)balance.closingCents=balance.openingCents+balance.incomeCents-balance.expenseCents;
+  for(const balance of balances)balance.closingCents=balance.openingCents+balance.incomeCents-balance.expenseCents+(balance.transferInCents||0)-(balance.transferOutCents||0);
   return balances;
 }
 export async function treasuryState(month:string):Promise<TreasuryState> {
@@ -93,10 +97,13 @@ export async function treasuryState(month:string):Promise<TreasuryState> {
     database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(month),
     database.prepare('SELECT method_id AS methodId,amount_cents AS amountCents FROM treasury_opening_balances WHERE month=?').bind(prior),
     database.prepare('SELECT method_id AS methodId,kind,amount_cents*income_sign*expense_sign AS amountCents FROM treasury_entries WHERE month=?').bind(prior),
+    database.prepare(`${treasuryTransfersSelect} WHERE t.month=? ORDER BY t.date DESC,t.created_at DESC,t.rowid DESC`).bind(month),
+    database.prepare(`${treasuryTransfersSelect} WHERE t.month=? ORDER BY t.date,t.created_at,t.rowid`).bind(prior),
   ]);
   const row=results[0].rows[0];const opening=Number(row?.openingCents || 0);
   const methods=results[4].rows as unknown as TreasuryMethod[],entries=results[1].rows as unknown as Omit<TreasuryEntry,'balanceCents'>[];
-  const balances=calculateTreasuryBalances(opening,methods,results[8].rows as unknown as {methodId:number;amountCents:number}[],entries);
-  const previousBalances=results[2].rows.length?calculateTreasuryBalances(Number(results[2].rows[0].openingCents),methods,results[9].rows as unknown as {methodId:number;amountCents:number}[],results[10].rows as unknown as Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[]):null;
-  return {month,version:Number(row?.version||0),openingSet:Boolean(row?.openingSet),openingCents:opening,...calculateTreasury(opening,entries),balances,previousMonth:prior,previousClosingCents:previousBalances?.reduce((sum,balance)=>sum+balance.closingCents,0)??null,previousBalances,categories:results[3].rows as unknown as TreasuryCategory[],subcategories:results[7].rows as unknown as TreasurySubcategory[],methods,clients:results[5].rows as unknown as TreasuryState['clients'],orders:results[6].rows as unknown as TreasuryState['orders']};
+  const transfers=results[11].rows as unknown as TreasuryTransfer[];
+  const balances=calculateTreasuryBalances(opening,methods,results[8].rows as unknown as {methodId:number;amountCents:number}[],entries,transfers);
+  const previousBalances=results[2].rows.length?calculateTreasuryBalances(Number(results[2].rows[0].openingCents),methods,results[9].rows as unknown as {methodId:number;amountCents:number}[],results[10].rows as unknown as Pick<TreasuryEntry,'methodId'|'amountCents'|'kind'>[],results[12].rows as unknown as TreasuryTransfer[]):null;
+  return {month,version:Number(row?.version||0),openingSet:Boolean(row?.openingSet),openingCents:opening,...calculateTreasury(opening,entries),balances,transfers,previousMonth:prior,previousClosingCents:previousBalances?.reduce((sum,balance)=>sum+balance.closingCents,0)??null,previousBalances,categories:results[3].rows as unknown as TreasuryCategory[],subcategories:results[7].rows as unknown as TreasurySubcategory[],methods,clients:results[5].rows as unknown as TreasuryState['clients'],orders:results[6].rows as unknown as TreasuryState['orders']};
 }
