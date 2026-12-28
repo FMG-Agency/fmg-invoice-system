@@ -27,6 +27,7 @@ test('Category hierarchy migrates existing treasury entries without changing mon
  assert.equal(byId(1).clientId,1);assert.equal(byId(2).clientId,1);
  assert.equal(byId(3).subcategoryName,'عام');assert.equal(byId(4).subcategoryName,'عام','Do not classify old office expenses as buffet just because it is first');
  for(const e of state.entries){assert.equal(e.amountCents,1000);assert.equal(e.date,'2026-12-02');assert.equal(e.description,'Existing');assert.equal(Boolean(e.postToClientAccount),false,'Historical rows stay unlinked during additive migration');}
+ assert.ok((await db.prepare('SELECT income_sign FROM treasury_entries').all()).results.every(e=>e.income_sign===1),'Existing entries receive a positive sign without changing stored amounts');
  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM client_financial_transactions').first()).count,0,'The migration must not repost historical treasury income as credits');
  // A new root stays empty until its owner explicitly adds a child.
  await db.prepare("INSERT INTO treasury_categories(kind,name) VALUES('expense','New parent')").run();

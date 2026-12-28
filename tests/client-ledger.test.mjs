@@ -135,6 +135,13 @@ test('client ledger preserves signed imported history, isolates periods/currenci
     assert.equal((await post({...movement,requestId:crypto.randomUUID(),documentId:1,amountCents:1000})).status,200,'Explicit payments against baseline invoices remain allowed');
     await db.prepare(`INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,payment_method,source_key,notes) VALUES(1,'payment',5,'EGP','2026-12-21','Cash','treasury-payment:fixture','Linked treasury receipt')`).run();
     const linked = (await get({clientId:'1'})).data.entries.find(e=>e.sourceLabel==='Treasury receipt');
+    assert.equal(linked.creditCents,500);assert.equal(linked.debitCents,0);
+    const beforeRefund=(await get({clientId:'1'})).data.accounts.find(a=>a.clientId===1).balanceCents;
+    await db.prepare("UPDATE client_financial_transactions SET type='refund' WHERE source_key='treasury-payment:fixture'").run();
+    const refundState=(await get({clientId:'1'})).data,refundEntry=refundState.entries.find(e=>e.id===linked.id&&e.source==='transaction');
+    assert.equal(refundEntry.sourceLabel,'Treasury refund');assert.equal(refundEntry.debitCents,500);assert.equal(refundEntry.creditCents,0);assert.equal(refundEntry.editable,false);
+    assert.equal(refundState.accounts.find(a=>a.clientId===1).balanceCents,beforeRefund+1000,'Changing a linked receipt to a refund reverses its credit and records the debit');
+    await db.prepare("UPDATE client_financial_transactions SET type='payment' WHERE source_key='treasury-payment:fixture'").run();
     assert.equal(linked.editable,false);
     assert.equal((await post({...movement,id:linked.id,version:linked.version})).status,403);
     assert.equal((await post({action:'deleteEntry',source:'transaction',id:linked.id,version:linked.version})).status,403);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {build} from 'esbuild';
 import ExcelJS from 'exceljs';
+import {jsPDF} from 'jspdf';
 
 await mkdir('work',{recursive:true});
 await build({entryPoints:['app/lib/finance-export.ts'],outfile:'work/finance-export-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
@@ -93,4 +94,32 @@ test('treasury method balances remain a styled numeric section separate from fil
  const longSection={...source,sections:[{...source.sections[0],rows:Array.from({length:35},(_,index)=>({...source.sections[0].rows[index%3],method:`METHOD-${index+1}`}))}]};
  const multiPage=await createFinancePdf(longSection,assets);assert.ok(multiPage.getNumberOfPages()>1);
  await writeFile('work/finance-treasury-balances-long-review.pdf',new Uint8Array(multiPage.output('arraybuffer')));
+});
+
+test('negative treasury income exports as numeric red-parenthesized Excel and signed PDF values',async()=>{
+ const entry={id:'negative-income',date:'2026-12-03',kind:'income',amountCents:-12550,description:'Income reversal',balanceCents:-2550,methodId:1,methodName:'نقدي',categoryName:'عملاء',subcategoryName:'تصوير'};
+ const state={month:'2026-12',openingSet:true,openingCents:10000,incomeCents:-12550,expenseCents:0,closingCents:-2550,entries:[entry],clients:[],balances:[
+  {methodId:1,methodName:'نقدي',openingCents:10000,incomeCents:-12550,expenseCents:0,closingCents:-2550},
+ ]};
+ const source=treasuryReport(state,[entry],'December 2026','');
+ const workbook=await createFinanceWorkbook(source,assets);
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(await workbook.xlsx.writeBuffer());
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.getCell('H10').value,-125.5);assert.equal(sheet.getCell('H10').type,ExcelJS.ValueType.Number);
+ assert.equal(sheet.getCell('I10').value,null,'An income reversal is not reclassified as an expense');
+ assert.equal(sheet.getCell('J10').value,-25.5);assert.equal(sheet.getCell('J11').value,-25.5);
+ assert.match(sheet.getCell('H10').numFmt,/;\[Red\]\(#,##0\.00\);/);
+ assert.equal(sheet.getCell('E17').value,-125.5);assert.equal(sheet.getCell('I17').value,-25.5);
+ assert.match(sheet.getCell('I17').numFmt,/;\[Red\]\(#,##0\.00\);/);
+ const rendered=[];
+ const listener=['preProcessText',function(args){rendered.push(args.text);}];
+ jsPDF.API.events.push(listener);
+ try {
+  const pdf=await createFinancePdf(source,assets);
+  assert.equal(pdf.getNumberOfPages(),1);
+  assert.ok(pdf.output('arraybuffer').byteLength>1000);
+ } finally { jsPDF.API.events.splice(jsPDF.API.events.indexOf(listener),1); }
+ const texts=rendered.flat(Infinity).filter(value=>typeof value==='string');
+ assert.ok(texts.filter(value=>value==='-125.50').length>=4,'PDF preserves the negative sign in summary, movement, total and method balance');
+ assert.ok(texts.filter(value=>value==='-25.50').length>=3,'Negative running and closing balances keep their sign');
 });

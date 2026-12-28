@@ -63,6 +63,30 @@ test('plans export marks paused values and does not infer missing months as reco
  assert.equal(report.rows[0].month1,100);assert.match(report.rows[0].month2,/متوقف/);assert.equal(report.rows[0].month3,null);
  assert.equal(report.summary[0].value,100);
 });
+
+test('negative income stays in the income column and reduces filtered and full-month totals',()=>{
+ const positive={id:'paid',date:'2026-12-02',kind:'income',amountCents:20000,description:'Payment',balanceCents:30000};
+ const negative={id:'reversed',date:'2026-12-03',kind:'income',amountCents:-12550,description:'Income reversal',balanceCents:17450};
+ const expense={id:'expense',date:'2026-12-04',kind:'expense',amountCents:5000,description:'Expense',balanceCents:12450};
+ const state={month:'2026-12',openingSet:true,openingCents:10000,incomeCents:7450,expenseCents:5000,closingCents:12450,entries:[positive,negative,expense],clients:[],balances:[
+  {methodId:1,methodName:'InstaPay',openingCents:10000,incomeCents:20000,expenseCents:5000,closingCents:25000},
+  {methodId:2,methodName:'نقدي',openingCents:0,incomeCents:-12550,expenseCents:0,closingCents:-12550},
+ ]};
+ const full=treasuryReport(state,state.entries,'December 2026','');
+ assert.equal(full.rows[2].income,-125.5);assert.equal(full.rows[2].expense,null);
+ assert.equal(full.rows[2].balance,174.5);
+ assert.equal(full.summary.find(row=>row.label==='إيرادات الحركات الظاهرة').value,74.5);
+ assert.equal(full.summary.find(row=>row.label==='مصروفات الحركات الظاهرة').value,50);
+ assert.equal(full.rows.at(-1).income,74.5);assert.equal(full.rows.at(-1).balance,124.5);
+ const filtered=treasuryReport(state,[negative],'December 2026','Income reversal');
+ assert.equal(filtered.rows[1].number,2);assert.equal(filtered.rows[1].income,-125.5);
+ assert.equal(filtered.summary.find(row=>row.label==='إيرادات الحركات الظاهرة').value,-125.5);
+ assert.equal(filtered.summary.find(row=>row.label==='مصروفات الحركات الظاهرة').value,0);
+ assert.equal(filtered.rows.at(-1).income,74.5);assert.equal(filtered.rows.at(-1).balance,124.5);
+ assert.deepEqual(filtered.sections,full.sections,'Filtering keeps full-month wallet balances');
+ assert.equal(filtered.sections[0].rows[1].income,-125.5);assert.equal(filtered.sections[0].rows[1].closing,-125.5);
+ assert.equal(filtered.sections[0].totals.income,74.5);
+});
 test('invoice export does not combine currencies or expose lifecycle status as account posting status',()=>{
  const invoices=[{id:1,code:'A',date:'2026-12-01',currency:'EGP',totalCents:10000,paidCents:2000,remainingCents:8000,status:'Sent',excluded:false},{id:2,code:'B',date:'2026-12-01',currency:'USD',totalCents:10000,paidCents:0,remainingCents:10000,status:'Draft',excluded:false}];
  const report=clientInvoicesReport(account,invoices);

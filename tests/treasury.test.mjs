@@ -99,4 +99,51 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  try{console.error=()=>{};failure=await post({...linked,id:failingId,month:linkedMonth,version:ledgerMonth.version,reference:'FIXTURE-REJECT'});}finally{console.error=originalError;}
  assert.equal(failure.status,500);assert.equal(JSON.stringify((await get(linkedMonth)).data),beforeFailure,'A failed ledger insert rolls back the cash entry and month version');assert.deepEqual(await receiptRows(failingId),[]);
  await db.prepare('DROP TRIGGER reject_fixture_receipt').run();
+
+ // Signed income is stored without rebuilding the cashbook and reverses client credit.
+ const signedMonth='2027-05',signedMethod=newMethod.id;
+ let signedState=(await post({action:'opening',month:signedMonth,version:0,amountCents:100000,balances:[{methodId:signedMethod,amountCents:100000}]})).data;
+ const saveSigned=async body=>{const result=await post({month:signedMonth,version:signedState.version,...body});assert.equal(result.status,200,JSON.stringify(result.data));signedState=result.data;return result;};
+ const signedEntry={...entry,id:crypto.randomUUID(),date:'2027-05-02',methodId:signedMethod,amountCents:-12345,workOrderId:null,description:'Return client payment'};
+ await saveSigned(signedEntry);
+ assert.equal(signedState.entries[0].amountCents,-12345);
+ assert.equal(signedState.entries[0].balanceCents,87655);
+ assert.equal(signedState.incomeCents,-12345);assert.equal(signedState.expenseCents,0);assert.equal(signedState.closingCents,87655);
+ assert.equal(signedState.balances.find(b=>b.methodId===signedMethod).incomeCents,-12345);
+ assert.equal(signedState.balances.find(b=>b.methodId===signedMethod).closingCents,87655);
+ assert.equal((await db.prepare('SELECT amount_cents FROM treasury_entries WHERE id=?').bind(signedEntry.id).first()).amount_cents,12345,'Storage retains the positive magnitude');
+ assert.equal((await db.prepare('SELECT income_sign FROM treasury_entries WHERE id=?').bind(signedEntry.id).first()).income_sign,-1);
+ const refund=(await receiptRows(signedEntry.id))[0];assert.equal(refund.type,'refund');assert.equal(refund.amount,123.45);assert.equal(refund.client_id,1);
+ const nextMonth=(await get('2027-06')).data;
+ assert.equal(nextMonth.previousClosingCents,87655);assert.deepEqual(nextMonth.previousBalances,signedState.balances,'Month carry uses signed income');
+ const positive={...signedEntry,id:crypto.randomUUID(),date:'2027-05-03',amountCents:20000};
+ await saveSigned(positive);assert.equal(signedState.incomeCents,7655);assert.equal(signedState.closingCents,107655);assert.deepEqual(signedState.entries.map(e=>e.balanceCents),[87655,107655]);
+ const beforeInvalidSigned=JSON.stringify(signedState);
+ for(const amountCents of [0,-100_000_000_001,100_000_000_001,-1.1,null,'-123'])assert.equal((await post({...signedEntry,id:crypto.randomUUID(),month:signedMonth,version:signedState.version,amountCents})).status,400);
+ assert.equal((await post({...signedEntry,id:crypto.randomUUID(),month:signedMonth,version:signedState.version,kind:'expense',categoryId:expense,subcategoryId:expenseSub})).status,400,'Expenses cannot accept negative values');
+ assert.equal(JSON.stringify((await get(signedMonth)).data),beforeInvalidSigned,'Invalid signed requests do not write cashbook or month version');
+ await assert.rejects(()=>db.prepare("UPDATE treasury_entries SET kind='expense' WHERE id=?").bind(signedEntry.id).run(),/CHECK constraint/i,'The database also prevents a negative expense');
+ await assert.rejects(()=>db.prepare('UPDATE treasury_entries SET income_sign=0 WHERE id=?').bind(signedEntry.id).run(),/CHECK constraint/i);
+ await saveSigned({...signedEntry,editing:true,amountCents:12345});
+ let signedReceipts=await receiptRows(signedEntry.id);assert.equal(signedReceipts.length,1);assert.equal(signedReceipts[0].id,refund.id);assert.equal(signedReceipts[0].type,'payment');assert.equal(signedReceipts[0].amount,123.45);
+ assert.equal(signedState.incomeCents,32345);assert.equal(signedState.closingCents,132345);
+ const negativeEdit={...signedEntry,editing:true,clientId:2,methodId:method,amountCents:-8001};
+ await saveSigned(negativeEdit);
+ signedReceipts=await receiptRows(signedEntry.id);assert.equal(signedReceipts[0].id,refund.id);assert.equal(signedReceipts[0].type,'refund');assert.equal(signedReceipts[0].client_id,2);assert.equal(signedReceipts[0].amount,80.01);
+ assert.equal(signedState.balances.find(b=>b.methodId===method).incomeCents,-8001);assert.equal(signedState.balances.find(b=>b.methodId===signedMethod).incomeCents,20000);
+ assert.equal(signedState.closingCents,111999);
+ const signedBeforeStale=JSON.stringify(signedState);
+ assert.equal((await post({...negativeEdit,month:signedMonth,version:signedState.version-1,amountCents:1})).status,409);
+ assert.equal(JSON.stringify((await get(signedMonth)).data),signedBeforeStale);assert.deepEqual(await receiptRows(signedEntry.id),signedReceipts);
+ // A failed sign change must roll back both the original receipt and the cashbook.
+ await db.prepare("CREATE TRIGGER reject_signed_receipt BEFORE UPDATE ON client_financial_transactions WHEN NEW.reference='REJECT-SIGN' BEGIN SELECT RAISE(ABORT,'fixture signed edit failure'); END").run();
+ try{console.error=()=>{};failure=await post({...negativeEdit,month:signedMonth,version:signedState.version,amountCents:8001,reference:'REJECT-SIGN'});}finally{console.error=originalError;}
+ assert.equal(failure.status,500);assert.equal(JSON.stringify((await get(signedMonth)).data),signedBeforeStale);assert.deepEqual(await receiptRows(signedEntry.id),signedReceipts);
+ await db.prepare('DROP TRIGGER reject_signed_receipt').run();
+ await saveSigned({...negativeEdit,postToClientAccount:false});assert.deepEqual(await receiptRows(signedEntry.id),[]);assert.equal(signedState.closingCents,111999,'Opting out keeps the negative treasury movement');
+ await saveSigned({...negativeEdit,postToClientAccount:true});assert.equal((await receiptRows(signedEntry.id))[0].type,'refund');
+ await saveSigned({...negativeEdit,kind:'expense',categoryId:expense,subcategoryId:expenseSub,amountCents:8001});assert.deepEqual(await receiptRows(signedEntry.id),[]);assert.equal(signedState.incomeCents,20000);assert.equal(signedState.expenseCents,8001);assert.equal(signedState.closingCents,111999,'Changing a refund into an expense resets its sign without changing the balance');
+ await saveSigned({...negativeEdit,postToClientAccount:true});assert.equal((await receiptRows(signedEntry.id))[0].type,'refund');assert.equal(signedState.expenseCents,0);
+ await saveSigned({action:'delete',id:signedEntry.id});assert.deepEqual(await receiptRows(signedEntry.id),[]);assert.equal(signedState.closingCents,120000);assert.equal(signedState.incomeCents,20000);
+ await saveSigned({...signedEntry,id:crypto.randomUUID(),clientId:null,amountCents:-50});assert.equal(signedState.incomeCents,19950,'Negative income without a client remains a normal signed cashbook entry');
 });
