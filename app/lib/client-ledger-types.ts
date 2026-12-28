@@ -16,6 +16,10 @@ export type ClientLedgerEntry = {
   source:LedgerSource; sourceLabel:string; version:string; editable:boolean; isOpening:boolean;
   reference:string; paymentMethod:string; author:string; sourceSheet:string; sourceRow:number|null;
   transactionType:'charge'|'payment'|'credit'|'refund'|null;
+  descriptionEditable?:boolean;
+  descriptionVersion?:string;
+  descriptionOverride?:boolean;
+  defaultDescription?:string;
 };
 export type ClientLedgerInvoice = {
   id:number; code:string; clientId:number; date:string; currency:string; totalCents:number;

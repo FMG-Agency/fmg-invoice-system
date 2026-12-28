@@ -206,6 +206,8 @@ test('Treasury edits and deletions synchronize the real client statement atomica
   db.prepare("INSERT INTO clients VALUES(1,'Sign fixture','Sign fixture'),(2,'Unrelated client','Unrelated client')"),
   db.prepare('CREATE TABLE auth_users(id INTEGER PRIMARY KEY,username TEXT,display_name TEXT)'),
   db.prepare("INSERT INTO auth_users VALUES(1,'fixture-admin','Fixture Admin')"),
+  db.prepare('CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT,prefix TEXT)'),
+  db.prepare("INSERT INTO categories VALUES(1,'Agency Fees','AF')"),
   db.prepare('CREATE TABLE documents(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT,client_id INTEGER,currency TEXT,date TEXT,total REAL,status TEXT,generated_code TEXT,created_by_name TEXT,created_at TEXT,updated_at TEXT,category_id INTEGER DEFAULT 1)'),
   db.prepare('CREATE TABLE production_work_orders(id INTEGER PRIMARY KEY,client_id INTEGER)'),
  ]);

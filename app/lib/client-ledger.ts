@@ -3,6 +3,7 @@ import { database, type DatabaseStatement } from './database';
 import { ensureClientFinanceDatabase } from './client-finance';
 import { archiveStatement } from './trash';
 import { reconcileInvoicePaymentStatement } from './invoice-payments';
+import { ensureClientLedgerDescriptions, invoiceLedgerDescription, ledgerDescriptionIdentity, ledgerDescriptionIdentityWhere, ledgerDescriptionSourceGuard, ledgerDescriptionVersion, resolvedLedgerDescription, storedLedgerDescriptionKey } from './client-ledger-description';
 import type { AuthSession } from './auth-server';
 import type { ClientLedgerAccount, ClientLedgerEntry, ClientLedgerInvoice, ClientLedgerPlan, ClientLedgerState, LedgerClientStatus } from './client-ledger-types';
 
@@ -32,6 +33,7 @@ export const clientLedgerAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('deletePlan'), clientId: id, year, month: z.number().int().min(1).max(12), version }),
   z.object({ action: z.literal('includeInvoice'), id, include: z.boolean() }),
   z.object({ action: z.literal('saveOpening'), clientId: id, currency, date, amountCents: money, version }),
+  z.object({ action: z.literal('saveEntryDescription'), source:z.enum(['invoice','transaction']), id, clientId:id, version, description:z.string().trim().min(1).max(2000).nullable() }),
 ]);
 export type ClientLedgerAction = z.infer<typeof clientLedgerAction>;
 
@@ -87,6 +89,7 @@ async function setupClientLedger() {
     try { await database.prepare(`ALTER TABLE client_financial_transactions ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`).run(); }
     catch (error) { if (!/duplicate column name/i.test(String(error))) throw error; }
   }
+  await ensureClientLedgerDescriptions();
 }
 
 function baseEntry(row: Row, source: ClientLedgerEntry['source']): ClientLedgerEntry {
@@ -119,8 +122,12 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
     database.prepare(`SELECT d.*,EXISTS(SELECT 1 FROM client_ledger_invoice_exclusions e WHERE e.document_id=d.id AND e.document_created_at=d.created_at) AS excluded FROM documents d WHERE d.type='invoice' ${scoped ? 'AND d.client_id=?' : ''}`).bind(...scopeArgs),
     database.prepare(`SELECT *,${planVersion} AS ledger_version FROM client_monthly_retainers WHERE year=? ${scoped ? 'AND client_id=?' : ''} ORDER BY client_id,month`).bind(query.year,...scopeArgs),
     database.prepare(`SELECT * FROM client_ledger_imports ${scoped ? 'WHERE 0' : ''} ORDER BY imported_at DESC,import_key DESC LIMIT 1`),
+    database.prepare(`SELECT * FROM client_ledger_descriptions ${scoped ? 'WHERE client_id=?' : ''}`).bind(...scopeArgs),
+    database.prepare('SELECT id,name,prefix FROM categories'),
   ]);
-  const [clients, history, transactions, documents, planRows, imports] = results.map(result => result.rows as Row[]);
+  const [clients, history, transactions, documents, planRows, imports, descriptions, categories] = results.map(result => result.rows as Row[]);
+  const overrides=new Map(descriptions.map(row=>[storedLedgerDescriptionKey(row),row]));
+  const categoryLabels=new Map(categories.map(row=>[n(row.id),row]));
   const entries: ClientLedgerEntry[] = history.map(row => ({ ...baseEntry(row, 'history'), date: s(row.date), year: n(row.reporting_year), category: s(row.category), description: s(row.description), debitCents: n(row.debit_cents), creditCents: n(row.credit_cents), sourceLabel: s(row.source_file) ? 'Imported workbook' : 'Opening balance', version: s(row.version), editable: true, isOpening: Boolean(row.is_opening), reference: s(row.reference), paymentMethod: s(row.payment_method), sourceSheet: s(row.source_sheet), sourceRow: row.source_row == null ? null : n(row.source_row) }));
   for (const row of transactions) {
     const type = s(row.type) as NonNullable<ClientLedgerEntry['transactionType']>;
@@ -130,7 +137,8 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
     const treasurySettlement = treasury && type === 'refund';
     const amount = toCents(row.amount) * n(row.ledger_sign ?? 1);
     const negativeCredit = amount < 0 && ['payment', 'credit'].includes(type);
-    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement || negativeCredit ? 'تسوية' : ''), description: s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : negativeCredit ? 'تسوية' : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
+    const description=s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]);
+    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement || negativeCredit ? 'تسوية' : ''), description, ...(treasury?resolvedLedgerDescription('transaction',row,description,overrides):{}), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : negativeCredit ? 'تسوية' : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
   }
   const invoices: ClientLedgerInvoice[] = [];
   for (const row of documents) {
@@ -142,9 +150,9 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
     const inferred = row.status === 'Paid' ? Math.max(0, total - paid - credited + refunded) : 0;
     invoices.push({ id: n(row.id), code: s(row.generated_code), clientId: n(row.client_id), date: s(row.date), currency: s(row.currency), totalCents: total, paidCents: paid + inferred, remainingCents: Math.max(0, total - paid - inferred - credited + refunded), status: s(row.status), excluded: Boolean(row.excluded) });
     if (!activeInvoice(row.status) || row.excluded) continue;
-    const entry = { ...baseEntry(row, 'invoice'), documentId: n(row.id), date: s(row.date), year: Number(s(row.date).slice(0, 4)), description: s(row.generated_code), category: 'Invoice', debitCents: total, sourceLabel: 'Invoice', reference: s(row.generated_code), author: s(row.created_by_name) };
+    const entry = { ...baseEntry(row, 'invoice'), documentId: n(row.id), date: s(row.date), year: Number(s(row.date).slice(0, 4)), ...resolvedLedgerDescription('invoice',row,invoiceLedgerDescription(row,categoryLabels.get(n(row.category_id))),overrides), category: 'Invoice', debitCents: total, sourceLabel: 'Invoice', reference: s(row.generated_code), author: s(row.created_by_name) };
     entries.push(entry);
-    if (inferred) entries.push({ ...entry, key: `inferred-payment:${row.id}`, source: 'inferred-payment', sourceLabel: 'Paid invoice', debitCents: 0, creditCents: inferred, category: 'Payment', description: `Paid · ${row.generated_code}` });
+    if (inferred) entries.push({ ...entry, key: `inferred-payment:${row.id}`, source: 'inferred-payment', sourceLabel: 'Paid invoice', debitCents: 0, creditCents: inferred, category: 'Payment', description: `Paid · ${entry.description}`, descriptionEditable:false, descriptionVersion:undefined, descriptionOverride:false, defaultDescription:undefined });
   }
   const plans: ClientLedgerPlan[] = planRows.map(row => ({clientId: n(row.client_id), year: n(row.year), month: n(row.month), amountCents: toCents(row.amount), status: s(row.status) as ClientLedgerPlan['status'], notes: s(row.notes), version: s(row.ledger_version)}));
   const currencies = [...new Set(['EGP', ...entries.map(entry => entry.currency), ...invoices.map(invoice => invoice.currency), query.currency])].sort();
@@ -224,6 +232,26 @@ export async function mutateClientLedger(input: ClientLedgerAction, session: Pic
   const p = clientLedgerAction.parse(input);
   await ensureClientLedger();
   if ('clientId' in p && !await database.prepare('SELECT id FROM clients WHERE id=?').bind(p.clientId).first()) throw new ClientLedgerError('Client not found.', 404);
+  if (p.action==='saveEntryDescription') {
+    const row = p.source==='invoice'
+      ? await database.prepare(`SELECT d.*,${invoiceLedgerSql().excluded} AS excluded FROM documents d WHERE d.id=?`).bind(p.id).first<Row>()
+      : await database.prepare('SELECT * FROM client_financial_transactions WHERE id=?').bind(p.id).first<Row>();
+    if (!row || n(row.client_id)!==p.clientId) throw new ClientLedgerError('Entry not found.',404);
+    if (p.source==='invoice' ? row.type!=='invoice'||!activeInvoice(row.status)||Boolean(row.excluded) : !s(row.source_key).startsWith('treasury-payment:')) throw new ClientLedgerError('This entry does not support a separate account description.',403);
+    const identity=ledgerDescriptionIdentity(p.source,row);
+    const previous=await database.prepare(`SELECT description,version FROM client_ledger_descriptions WHERE ${ledgerDescriptionIdentityWhere}`).bind(...identity).first<Row>();
+    const revision=n(previous?.version);
+    if (ledgerDescriptionVersion(p.source,row,revision)!==p.version) throw new ClientLedgerError('This entry changed. Refresh it before saving the description.',409);
+    const sourceGuard=ledgerDescriptionSourceGuard(p.source,row);
+    await runGuarded([
+      guard(sourceGuard.sql,...sourceGuard.args),
+      guard(`COALESCE((SELECT version FROM client_ledger_descriptions WHERE ${ledgerDescriptionIdentityWhere}),0)=?`,...identity,revision),
+      database.prepare(`INSERT INTO client_ledger_descriptions(source,source_id,source_identity,client_id,source_created_at,source_key,description,version)
+        VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(source,source_id,source_identity,client_id,source_created_at,source_key)
+        DO UPDATE SET description=excluded.description,version=client_ledger_descriptions.version+1`).bind(...identity,p.description),
+    ]);
+    return;
+  }
   if (p.action === 'saveProfile') {
     await runGuarded([
       guard('COALESCE((SELECT version FROM client_ledger_profiles WHERE client_id=?),0)=?', p.clientId, p.version),

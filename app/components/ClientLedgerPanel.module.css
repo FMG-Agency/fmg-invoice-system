@@ -192,7 +192,7 @@
 .openingRow td { background: color-mix(in srgb, var(--yellow) 6%, var(--surface)); }
 .undated { color: #bb8c3a; font-size: 10px; display: block; margin-top: 4px; }
 .statementTable td:nth-child(3) { min-width: 200px; max-width: 360px; white-space: normal; overflow-wrap: anywhere; }
-.statementTable td:nth-child(3) > strong { font-weight: 550; }
+.statementTable td:nth-child(3) > strong { max-width: 360px; font-weight: 550; white-space: pre-wrap; overflow-wrap: anywhere; }
 .statementTable td:nth-child(4) { min-width: 130px; max-width: 220px; overflow-wrap: anywhere; }
 .invoiceList { display: grid; gap: 14px; padding: 0 20px 22px; }
 .invoiceCard { display: grid; grid-template-columns: 1fr auto; gap: 14px 20px; padding: 20px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
@@ -253,6 +253,25 @@
 .checkLabel input { width: 18px; min-height: 18px; height: 18px; accent-color: var(--yellow); }
 .formFooter { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 18px; border-top: 1px solid var(--line); }
 .formFooter button { min-width: 90px; }
+.workspace .renameEntryButton { padding:6px 9px; gap:5px; font-size:10px; white-space:nowrap; }
+.renameEntryButton svg { color:var(--ink); }
+.descriptionForm { gap:17px; }
+.descriptionSource { display:flex; align-items:flex-start; gap:12px; padding:16px; border:1px solid color-mix(in srgb,var(--yellow) 28%,var(--line)); border-radius:13px; background:color-mix(in srgb,var(--yellow) 5%,var(--surface)); min-width:0; }
+.descriptionSource>span { display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px; border-radius:11px; background:var(--yellow); color:#171717; }
+.descriptionSource>div { display:grid; gap:5px; min-width:0; }
+.descriptionSource small { color:var(--muted); font-size:10px; }
+.descriptionSource strong { font-size:14px; line-height:1.7; overflow-wrap:anywhere; }
+.descriptionSource p { color:var(--muted); font-size:11px; line-height:1.8; }
+.descriptionOriginal { display:grid; gap:5px; padding:14px 16px; border:1px solid var(--line); border-radius:11px; background:var(--surface-2); }
+.descriptionOriginal>span { color:var(--muted); font-size:10px; font-weight:650; }
+.descriptionOriginal>span:not(:first-child) { margin-top:8px; }
+.descriptionOriginal strong,.descriptionOriginal p { font-size:12px; font-weight:500; line-height:1.8; overflow-wrap:anywhere; white-space:pre-wrap; }
+.descriptionConflict { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px; border:1px solid #d4616166; border-radius:10px; background:#d4616109; font-size:11px; line-height:1.7; }
+.descriptionConflict button { flex-shrink:0; font-size:11px; }
+.descriptionFooter { justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.descriptionFooter>div { display:flex; gap:8px; margin-inline-start:auto; }
+.dialog .descriptionFooter .resetDescription { min-width:0; padding:8px 10px; background:transparent; border-color:transparent; font-size:11px; }
+@media(max-width:560px) { .descriptionSource { padding:13px; gap:10px; } .descriptionSource>span { width:36px; height:36px; flex-basis:36px; } .descriptionFooter>div { width:100%; margin:0; } .descriptionFooter>div>button { flex:1; } .descriptionConflict { flex-direction:column; align-items:stretch; } }
 .workspace button.dangerButton, .dialog button.dangerButton { color: #d46161; }
 .dialog .form > button.dangerButton { justify-self: start; }
 .spin { animation: spin .85s linear infinite; }

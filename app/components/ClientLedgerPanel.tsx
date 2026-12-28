@@ -28,6 +28,7 @@ type TransactionDraft = { id?: number; version?: string; requestId: string; clie
 type HistoryDraft = { entry: ClientLedgerEntry; date: string; category: string; description: string; debit: string; debitSign: AmountSign; credit: string; creditSign: AmountSign; reference: string; paymentMethod: string; isOpening: boolean };
 type OpeningDraft = { clientId: number; currency: string; date: string; amount: string; amountSign: AmountSign; version: string; existing: boolean };
 type PlanDraft = { clientId: number; year: number; month: number; amount: string; status: ClientLedgerPlan["status"]; notes: string; version: string };
+type DescriptionDraft = { entry: ClientLedgerEntry; description: string };
 
 function parseAmountCents(input: string, sign: AmountSign, allowZero = false): number | null {
   const value = input.trim().replace(/[٠-٩]/g, char => String(char.charCodeAt(0) - 1632)).replace(/[۰-۹]/g, char => String(char.charCodeAt(0) - 1776)).replace(/٫/g, ".");
@@ -82,6 +83,8 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
   const [status, setStatus] = useState<LedgerClientStatus | "all">("active"), [search, setSearch] = useState(""), [sort, setSort] = useState<AccountSort>("payment-day");
   const [entrySearch, setEntrySearch] = useState(""), [entrySource, setEntrySource] = useState("all"), [entryCategory, setEntryCategory] = useState("all");
   const [profile, setProfile] = useState<ProfileDraft | null>(null), [transaction, setTransaction] = useState<TransactionDraft | null>(null), [history, setHistory] = useState<HistoryDraft | null>(null), [opening, setOpening] = useState<OpeningDraft | null>(null), [plan, setPlan] = useState<PlanDraft | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<DescriptionDraft | null>(null);
+  const [descriptionConflict, setDescriptionConflict] = useState(false);
   const mutationLock = useRef(false);
   const query = useMemo(() => {
     const params = new URLSearchParams({ year: String(year), currency });
@@ -91,7 +94,7 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
   }, [year, month, currency, clientId]);
   const currentQuery = useRef(query);
   const loading = loadedRequest !== `${query}:${reload}`;
-  const modalOpen = Boolean(profile || transaction || history || opening || plan);
+  const modalOpen = Boolean(profile || transaction || history || opening || plan || descriptionDraft);
 
   useEffect(() => {
     const controller = new AbortController(); currentQuery.current = query;
@@ -112,8 +115,10 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
       const result = await response.json() as ClientLedgerState & { error?: string };
       if (!response.ok) {
         if (response.status === 409) {
+          if (body.action === "saveEntryDescription") setDescriptionConflict(true);
           const fresh = await fetch("/api/client-ledger?" + target, { cache: "no-store" });
           if (fresh.ok && currentQuery.current === target) setState(await fresh.json() as ClientLedgerState);
+          if (body.action === "saveEntryDescription") throw new Error("الحركة اتغيرت أثناء التعديل. النص اللي كتبته محفوظ هنا؛ حدّث بيانات الحركة وراجع الاسم الحالي قبل الحفظ.");
         }
         throw new Error(result.error || "تعذر حفظ التعديل.");
       }
@@ -164,6 +169,37 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
     if (!entry.editable) return;
     if (entry.source === "history") { setError(""); setHistory({ entry, date: entry.date, category: entry.category, description: entry.description, debit: String(Math.abs(entry.debitCents) / 100), debitSign: entry.debitCents < 0 ? -1 : 1, credit: String(Math.abs(entry.creditCents) / 100), creditSign: entry.creditCents < 0 ? -1 : 1, reference: entry.reference, paymentMethod: entry.paymentMethod, isOpening: entry.isOpening }); }
     else startTransaction(entry.transactionType || "charge", entry);
+  }
+  function editDescription(entry: ClientLedgerEntry) {
+    if (!entry.descriptionEditable || !["invoice", "transaction"].includes(entry.source)) return;
+    setError(""); setDescriptionConflict(false); setDescriptionDraft({ entry, description: entry.description });
+  }
+  async function refreshDescriptionEntry() {
+    if (!descriptionDraft || mutationLock.current) return;
+    mutationLock.current = true; setBusy(true); setError("");
+    const target = query, entryKey = descriptionDraft.entry.key;
+    try {
+      const response = await fetch("/api/client-ledger?" + target, { cache: "no-store" });
+      const result = await response.json() as ClientLedgerState & { error?: string };
+      if (!response.ok) throw new Error(result.error || "تعذر تحديث بيانات الحركة.");
+      if (currentQuery.current !== target) return;
+      setState(result);
+      const updated = result.entries.find(entry => entry.key === entryKey && entry.descriptionEditable);
+      if (!updated) throw new Error("الحركة لم تعد متاحة للتعديل. أغلق النافذة وراجع كشف الحساب.");
+      setDescriptionDraft(current => current?.entry.key === entryKey ? { ...current, entry: updated } : current);
+      setDescriptionConflict(false);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر تحديث بيانات الحركة."); }
+    finally { mutationLock.current = false; setBusy(false); }
+  }
+  async function saveDescription(reset = false) {
+    if (!descriptionDraft || descriptionConflict || busy) return;
+    const { entry, description } = descriptionDraft;
+    if (!entry.descriptionEditable || !["invoice", "transaction"].includes(entry.source)) return;
+    if (!reset && !description.trim()) { setError("اكتب اسم الحركة قبل الحفظ."); return; }
+    if (await send({ action: "saveEntryDescription", source: entry.source, id: entry.id, clientId: entry.clientId, version: entry.descriptionVersion ?? "", description: reset ? null : description })) {
+      setDescriptionDraft(null); setDescriptionConflict(false);
+      showToast(reset ? "تمت استعادة الاسم التلقائي للحركة." : "تم حفظ اسم الحركة في كشف الحساب.");
+    }
   }
   function editOpening() {
     if (!selected) return;
@@ -229,12 +265,28 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
             <div className={styles.filters}><label className={styles.search}><Search size={16} /><input aria-label="بحث في كشف الحساب" value={entrySearch} onChange={event => setEntrySearch(event.target.value)} placeholder="ابحث بالبيان، التصنيف أو المرجع…" /></label><select aria-label="مصدر حركة الحساب" value={entrySource} onChange={event => setEntrySource(event.target.value)}><option value="all">كل المصادر</option>{entrySources.map(([source, label]) => <option key={source} value={source}>{label}</option>)}</select><select aria-label="تصنيف حركة الحساب" value={entryCategory} onChange={event => setEntryCategory(event.target.value)}><option value="all">كل التصنيفات</option>{entryCategories.map(value => <option key={value}>{value}</option>)}</select></div>
             {selected.undatedCount > 0 && <p className={styles.notice}><Info size={17} /><span>يوجد {selected.undatedCount} حركة بتاريخ غير مسجل في الشيت. تظهر عند اختيار السنة كاملة ولا تُنسب إلى شهر بعينه. قيمها محفوظة ويمكن تصحيح التاريخ من تعديل الحركة.</span></p>}
             <div className={styles.resultCaption}><span><strong>{entries.length}</strong> حركة ظاهرة من {state.entries.length}</span><span>الموجب: مدين يزيد المستحق ودائن يقلّله · السالب يعكس التأثير</span></div>
-            <div className={styles.tableScroll} tabIndex={0} role="region" aria-label="كشف حساب العميل قابل للتمرير"><table className={styles.statementTable}><thead><tr><th>التاريخ</th><th>التصنيف / المصدر</th><th>البيان</th><th>المرجع / السداد</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th><th>إجراءات</th></tr></thead><tbody>{entries.map(entry => <tr key={entry.key} className={entry.isOpening ? styles.openingRow : ""}><td>{entry.date ? <bdi>{entry.date}</bdi> : <span className={styles.undated}>غير مسجل في الشيت</span>}</td><td><strong>{entry.isOpening ? "رصيد افتتاحي" : entry.category || "—"}</strong><span className={styles.sourceBadge}>{entry.sourceLabel}</span></td><td><strong>{entry.description || "—"}</strong>{entry.author && <small>{entry.author}</small>}{entry.sourceSheet && <small>{entry.sourceSheet}{entry.sourceRow ? ` · صف ${entry.sourceRow}` : ""}</small>}</td><td>{entry.reference || "—"}{entry.paymentMethod && <small>{entry.paymentMethod}</small>}</td><td>{entry.isOpening ? "—" : <Amount cents={entry.debitCents} />}</td><td>{entry.isOpening ? "—" : <Amount cents={entry.creditCents} />}</td><td><Amount cents={entry.balanceCents} strong /></td><td><div className={styles.rowActions}>{entry.documentId && onOpenInvoice && <button title="فتح الفاتورة" aria-label={`فتح فاتورة ${entry.description}`} onClick={() => onOpenInvoice(entry.documentId!)}><FileText size={15} /></button>}{entry.editable && <><button aria-label={`تعديل حركة ${entry.description || entry.category}`} disabled={busy} onClick={() => editEntry(entry)}><Pencil size={15} /></button><button aria-label={`حذف حركة ${entry.description || entry.category}`} className={styles.dangerButton} disabled={busy} onClick={() => void deleteEntry(entry)}><Trash2 size={15} /></button></>}{!entry.editable && !entry.documentId && <small>من المصدر</small>}</div></td></tr>)}</tbody><tfoot><tr><th colSpan={6}>رصيد نهاية الفترة كاملًا · {periodLabel}</th><td><Amount cents={selected.balanceCents} strong /></td><td /></tr></tfoot></table></div>{entries.length === 0 && <div className={styles.empty}><FileText size={25} /><h3>لا توجد حركات مطابقة</h3><p>اختر السنة كاملة أو غيّر فلاتر الكشف.</p></div>}
+            <div className={styles.tableScroll} tabIndex={0} role="region" aria-label="كشف حساب العميل قابل للتمرير"><table className={styles.statementTable}><thead><tr><th>التاريخ</th><th>التصنيف / المصدر</th><th>البيان</th><th>المرجع / السداد</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th><th>إجراءات</th></tr></thead><tbody>{entries.map(entry => <tr key={entry.key} className={entry.isOpening ? styles.openingRow : ""}><td>{entry.date ? <bdi>{entry.date}</bdi> : <span className={styles.undated}>غير مسجل في الشيت</span>}</td><td><strong>{entry.isOpening ? "رصيد افتتاحي" : entry.category || "—"}</strong><span className={styles.sourceBadge}>{entry.sourceLabel}</span></td><td><strong>{entry.description || "—"}</strong>{entry.author && <small>{entry.author}</small>}{entry.sourceSheet && <small>{entry.sourceSheet}{entry.sourceRow ? ` · صف ${entry.sourceRow}` : ""}</small>}</td><td>{entry.reference || "—"}{entry.paymentMethod && <small>{entry.paymentMethod}</small>}</td><td>{entry.isOpening ? "—" : <Amount cents={entry.debitCents} />}</td><td>{entry.isOpening ? "—" : <Amount cents={entry.creditCents} />}</td><td><Amount cents={entry.balanceCents} strong /></td><td><div className={styles.rowActions}>{entry.documentId && onOpenInvoice && <button title="فتح الفاتورة" aria-label={`فتح فاتورة ${entry.description}`} onClick={() => onOpenInvoice(entry.documentId!)}><FileText size={15} /></button>}{entry.editable && <><button aria-label={`تعديل حركة ${entry.description || entry.category}`} disabled={busy} onClick={() => editEntry(entry)}><Pencil size={15} /></button><button aria-label={`حذف حركة ${entry.description || entry.category}`} className={styles.dangerButton} disabled={busy} onClick={() => void deleteEntry(entry)}><Trash2 size={15} /></button></>}{!entry.editable && entry.descriptionEditable && ["invoice", "transaction"].includes(entry.source) && <button type="button" className={styles.renameEntryButton} title="تعديل الاسم في كشف الحساب" aria-label={`تعديل اسم الحركة ${entry.description || entry.category}`} disabled={busy} onClick={() => editDescription(entry)}><Pencil size={15} /><span>الاسم</span></button>}{!entry.editable && !entry.descriptionEditable && !entry.documentId && <small>من المصدر</small>}</div></td></tr>)}</tbody><tfoot><tr><th colSpan={6}>رصيد نهاية الفترة كاملًا · {periodLabel}</th><td><Amount cents={selected.balanceCents} strong /></td><td /></tr></tfoot></table></div>{entries.length === 0 && <div className={styles.empty}><FileText size={25} /><h3>لا توجد حركات مطابقة</h3><p>اختر السنة كاملة أو غيّر فلاتر الكشف.</p></div>}
           </> : detailTab === "plans" ? planTable([selected]) : <><div className={styles.sectionHeading}><div><small>LINKED INVOICES</small><h3>فواتير العميل</h3><p>كل فواتير العميل عبر جميع التواريخ. استخدم Send To من All Data لإضافة الفاتورة إلى حساب العميل كمدين، مرة واحدة فقط.</p></div><FinanceExportButton label="تصدير الفواتير" disabled={busy || loading} getReport={() => clientInvoicesReport(selected, state.invoices)} onSuccess={showToast} /></div><div className={styles.invoiceList}>{state.invoices.map(invoice => <article key={invoice.id} className={styles.invoiceCard}><div><span className={styles.sourceBadge}>{invoice.excluded ? "مستبعدة من الحساب" : invoiceCountsAsDebit(invoice) ? "مسجلة في الحساب" : "لم تُرسل للحساب"}</span><h4>{invoice.code}</h4><small>{invoice.date} · {invoice.currency}</small></div><div><small>قيمة الفاتورة</small><Amount cents={invoice.totalCents} currency={invoice.currency} strong /><small>مسدد {money(invoice.paidCents)} · متبقٍ {money(invoice.remainingCents)}</small></div><p className={invoice.excluded ? styles.excludedNote : styles.invoiceNote}>{invoice.excluded ? "الشيت أساس الحساب، هذه الفاتورة غير مضافة مرة ثانية" : invoiceCountsAsDebit(invoice) ? "مضافة إلى حساب العميل" : "استخدم Send To من All Data لإضافتها كمدين"}</p><div className={styles.actions}>{onOpenInvoice && <button onClick={() => onOpenInvoice(invoice.id)}><FileText size={15} />فتح الفاتورة</button>}{state.canManageInvoicePosting && <button disabled={busy} onClick={() => void toggleInvoice(invoice)}>{invoice.excluded ? "إضافة للحساب يدويًا" : "استبعاد من الحساب"}</button>}</div></article>)}</div>{state.invoices.length === 0 && <div className={styles.empty}><FileText size={25} /><h3>لا توجد فواتير مرتبطة بهذا العميل</h3></div>}</>}
         </section>
       </>}
       {state.importInfo && <details className={styles.importInfo}><summary><Info size={16} />مصدر الأرصدة وملاحظات المطابقة<span>{state.importInfo.clients} عميل · {state.importInfo.rows} حركة</span></summary><div><p>تم استيراد الأرصدة من {state.importInfo.sourceFile}. عدد الفواتير القديمة المستبعدة من الحساب: {state.importInfo.excludedInvoices}.</p>{state.importInfo.notes.map((note, index) => <p key={index}>{note}</p>)}</div></details>}
     </>}
+
+    {descriptionDraft && <LedgerDialog title="تعديل اسم الحركة" subtitle={selected?.name} busy={busy} onClose={() => { setDescriptionDraft(null); setDescriptionConflict(false); setError(""); }}>
+      <form className={`${styles.form} ${styles.descriptionForm}`} onSubmit={event => { event.preventDefault(); void saveDescription(); }}>
+        {feedback}
+        <div className={styles.descriptionSource}><span>{descriptionDraft.entry.source === "invoice" ? <FileText size={20} /> : <Wallet size={20} />}</span><div><small>{descriptionDraft.entry.source === "invoice" ? "فاتورة مرتبطة بالحساب" : "حركة مرتبطة بالحساب"}</small><strong>{descriptionDraft.entry.reference || descriptionDraft.entry.defaultDescription || descriptionDraft.entry.description || "حركة حساب"}</strong><p>عدّل الاسم الظاهر في كشف الحساب لتوضيح الحركة.</p></div></div>
+        {descriptionConflict && <div className={styles.descriptionConflict}><span>النص الذي كتبته محفوظ. حمّل أحدث بيانات الحركة قبل المتابعة.</span><button type="button" disabled={busy} onClick={() => void refreshDescriptionEntry()}><RefreshCw size={15} />تحديث بيانات الحركة</button></div>}
+        <fieldset className={styles.formGrid} disabled={busy}>
+          <label className={styles.wide}>اسم الحركة<textarea autoFocus required rows={3} maxLength={2000} value={descriptionDraft.description} onChange={event => setDescriptionDraft({ ...descriptionDraft, description: event.target.value })} placeholder="مثال: رسوم إدارة حساب شهر يناير" /></label>
+        </fieldset>
+        <div className={styles.descriptionOriginal}><span>الاسم الحالي المسجّل</span><strong>{descriptionDraft.entry.description || "—"}</strong><span>الاسم التلقائي</span><p>{descriptionDraft.entry.defaultDescription || "—"}</p></div>
+        <footer className={`${styles.formFooter} ${styles.descriptionFooter}`}>
+          <button type="button" className={styles.resetDescription} disabled={busy || descriptionConflict || !descriptionDraft.entry.descriptionOverride} onClick={() => void saveDescription(true)}><RefreshCw size={14} />استعادة الاسم التلقائي</button>
+          <div><button type="button" disabled={busy} onClick={() => { setDescriptionDraft(null); setDescriptionConflict(false); setError(""); }}>إلغاء</button><button className={styles.primary} disabled={busy || descriptionConflict || !descriptionDraft.description.trim()}>{busy ? "جاري الحفظ…" : "حفظ الاسم"}</button></div>
+        </footer>
+      </form>
+    </LedgerDialog>}
 
     {profile && <LedgerDialog title="تعديل بيانات الحساب" subtitle={profile.name} busy={busy} onClose={() => setProfile(null)}><form className={styles.form} onSubmit={async event => { event.preventDefault(); if (await send({ action: "saveProfile", clientId: profile.clientId, version: profile.profileVersion, agencyKey: profile.agencyKey, status: profile.status, activity: profile.activity, startDate: profile.startDate, paymentSchedule: profile.paymentSchedule, monthlyFeeCents: Math.round(Number(profile.monthlyFee) * 100), contractStatus: profile.contractStatus, relationshipStage: profile.relationshipStage, notes: profile.notes })) { setProfile(null); showToast("تم تحديث بيانات الحساب."); } }}>{feedback}<fieldset disabled={busy} className={styles.formGrid}><label>الشركة<select value={profile.agencyKey} onChange={event => setProfile({ ...profile, agencyKey: event.target.value })}><option value="fmg">FMG Agency</option><option value="digital_empire">The Digital Empire</option>{!["fmg", "digital_empire"].includes(profile.agencyKey) && <option value={profile.agencyKey}>{profile.agencyKey}</option>}</select></label><label>حالة العميل<select value={profile.status} onChange={event => setProfile({ ...profile, status: event.target.value as LedgerClientStatus })}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>النشاط<input value={profile.activity} maxLength={200} onChange={event => setProfile({ ...profile, activity: event.target.value })} /></label><label>تاريخ البدء<input type="date" value={profile.startDate} onChange={event => setProfile({ ...profile, startDate: event.target.value })} /></label><label>الاشتراك الشهري · EGP<input type="number" required min="0" step="0.01" value={profile.monthlyFee} onChange={event => setProfile({ ...profile, monthlyFee: event.target.value })} /></label><label>موعد / نظام السداد<input value={profile.paymentSchedule} maxLength={300} placeholder="25th of every month" onChange={event => setProfile({ ...profile, paymentSchedule: event.target.value })} /><small className={styles.scheduleInputHelp}>مثال: يوم 25 من كل شهر. يوم 25 مقدم للشهر التالي؛ المواعيد غير الواضحة تظهر في مجموعة منفصلة.</small></label><label>حالة العقد<input value={profile.contractStatus} maxLength={100} onChange={event => setProfile({ ...profile, contractStatus: event.target.value })} /></label><label>مرحلة العلاقة<input value={profile.relationshipStage} maxLength={200} onChange={event => setProfile({ ...profile, relationshipStage: event.target.value })} /></label><label className={styles.wide}>ملاحظات<textarea rows={3} value={profile.notes} maxLength={5000} onChange={event => setProfile({ ...profile, notes: event.target.value })} /></label></fieldset><FormFooter busy={busy} onClose={() => setProfile(null)} /></form></LedgerDialog>}
 
