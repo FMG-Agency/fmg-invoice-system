@@ -164,6 +164,41 @@ test('client ledger preserves signed imported history, isolates periods/currenci
     assert.equal((await post({action:'deleteEntry',source:'transaction',id:linked.id,version:linked.version})).status,403);
   });
 
+  await test('manual account movements preserve signed debit and credit, replay safety and restoration',async()=>{
+    const params={year:'2028',clientId:'3'},signedBody={action:'saveTransaction',clientId:3,documentId:null,amountCents:1001,currency:'EGP',date:'2028-01-03',category:'',description:'Signed fixture',paymentMethod:'Cash',reference:''};
+    let expected=0;const saved=[];
+    for(const type of ['charge','payment','credit','refund'])for(const sign of [1,-1]){
+      const body={...signedBody,type,requestId:crypto.randomUUID(),amountCents:sign*1001,description:type+' '+sign};
+      const created=await post(body,params);assert.equal(created.status,200,JSON.stringify(created.data));
+      const entry=created.data.entries.find(e=>e.description===body.description),debit=['charge','refund'].includes(type);
+      expected+=sign*1001*(debit?1:-1);
+      assert.equal(entry.transactionType,type);assert.equal(entry.debitCents,debit?sign*1001:0);assert.equal(entry.creditCents,debit?0:sign*1001);assert.equal(entry.editable,true);
+      assert.equal(created.data.accounts.find(a=>a.clientId===3).balanceCents,expected);
+      if(!debit&&sign<0){assert.equal(entry.sourceLabel,'تسوية');assert.equal(entry.category,'تسوية');}
+      const stored=await db.prepare('SELECT amount,ledger_sign FROM client_financial_transactions WHERE id=?').bind(entry.id).first();
+      assert.equal(stored.amount,10.01);assert.equal(stored.ledger_sign,sign);
+      assert.equal((await post(body,params)).status,200,'Exact signed replay is idempotent');
+      assert.equal((await post({...body,amountCents:-body.amountCents},params)).status,409,'Changing only the sign is a different request');
+      saved.push({body,entry});
+    }
+    let signedState=(await get(params)).data;assert.equal(signedState.entries.length,8);assert.equal(signedState.accounts.find(a=>a.clientId===3).balanceCents,0);
+    const original=saved.find(s=>s.body.type==='charge'&&s.body.amountCents<0);
+    const edited=await post({...original.body,id:original.entry.id,version:original.entry.version,amountCents:1001},params);assert.equal(edited.status,200);
+    let editedEntry=edited.data.entries.find(e=>e.id===original.entry.id);assert.equal(editedEntry.debitCents,1001);assert.notEqual(editedEntry.version,original.entry.version);
+    assert.equal(edited.data.accounts.find(a=>a.clientId===3).balanceCents,2002);
+    assert.equal((await post({...original.body,id:original.entry.id,version:original.entry.version,amountCents:-1001},params)).status,409,'Sign-only edits invalidate stale versions');
+    assert.equal((await post({...original.body,id:original.entry.id,version:editedEntry.version,amountCents:-1001},params)).status,200);
+    signedState=(await get(params)).data;const before=JSON.stringify(signedState);
+    for(const amountCents of [0,1.1,-1.1,100_000_000_001,-100_000_000_001,null])assert.equal((await post({...signedBody,type:'payment',requestId:crypto.randomUUID(),amountCents},params)).status,400);
+    assert.equal(JSON.stringify((await get(params)).data),before);
+    globalThis.ledgerSession={...admin,preview:true};assert.equal((await post({...signedBody,type:'charge',requestId:crypto.randomUUID(),amountCents:-200},params)).status,403);globalThis.ledgerSession=admin;
+    const negativePayment=signedState.entries.find(e=>e.transactionType==='payment'&&e.creditCents<0);
+    const deleted=await post({action:'deleteEntry',source:'transaction',id:negativePayment.id,version:negativePayment.version},params);assert.equal(deleted.status,200);assert.equal(deleted.data.accounts.find(a=>a.clientId===3).balanceCents,-1001);
+    const archived=await db.prepare("SELECT id FROM trash_items WHERE source_table='client_financial_transactions' AND source_id=?").bind(negativePayment.id).first();
+    await app.restoreTrash(archived.id);
+    const restored=(await get(params)).data;assert.equal(restored.entries.find(e=>e.id===negativePayment.id).creditCents,-1001);assert.equal(restored.accounts.find(a=>a.clientId===3).balanceCents,0);
+  });
+
   await test('restoring an invoice checks relinked receipts and recalculates badges from surviving payments',async()=>{
     await addInvoice(20,1,20);
     const receipt = await post({action:'saveTransaction',requestId:crypto.randomUUID(),clientId:1,documentId:20,type:'payment',amountCents:1000,currency:'EGP',date:'2026-12-21',category:'',description:'Restoration receipt',paymentMethod:'Cash',reference:''});
@@ -268,4 +303,21 @@ test('client ledger preserves signed imported history, isolates periods/currenci
     assert.equal(included.data.accounts.find(a=>a.clientId===1).balanceCents,before+8000);
     assert.equal((await post({action:'includeInvoice',id:1,include:false})).data.accounts.find(a=>a.clientId===1).balanceCents,before);
   });
+});
+
+
+test('transaction sign migration preserves historical magnitudes and applies once',async()=>{
+  process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
+  await build({stdin:{contents:"export {ensureClientTransactionSign} from './app/lib/client-accounts';export {database} from './app/lib/database';",resolveDir:process.cwd()},outfile:'work/client-sign-migration-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
+  const {ensureClientTransactionSign,database:db}=await import('../work/client-sign-migration-test.mjs');
+  await db.prepare('CREATE TABLE client_financial_transactions(id INTEGER PRIMARY KEY,type TEXT,amount REAL CHECK(amount>0))').run();
+  await db.prepare("INSERT INTO client_financial_transactions VALUES(1,'payment',100),(2,'refund',30.25)").run();
+  const before=(await db.prepare('SELECT * FROM client_financial_transactions ORDER BY id').all()).results;
+  await ensureClientTransactionSign();await ensureClientTransactionSign();
+  assert.deepEqual((await db.prepare('SELECT id,type,amount FROM client_financial_transactions ORDER BY id').all()).results,before);
+  assert.deepEqual((await db.prepare('SELECT ledger_sign FROM client_financial_transactions ORDER BY id').all()).results.map(r=>r.ledger_sign),[1,1]);
+  await db.prepare('UPDATE client_financial_transactions SET ledger_sign=-1 WHERE id=1').run();await ensureClientTransactionSign();
+  assert.equal((await db.prepare('SELECT ledger_sign FROM client_financial_transactions WHERE id=1').first()).ledger_sign,-1,'Repeated setup never resets a saved negative sign');
+  await assert.rejects(()=>db.prepare('UPDATE client_financial_transactions SET ledger_sign=0 WHERE id=1').run(),/CHECK constraint/);
+  await assert.rejects(()=>db.prepare('UPDATE client_financial_transactions SET amount=-100 WHERE id=1').run(),/CHECK constraint/);
 });

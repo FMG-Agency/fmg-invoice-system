@@ -99,10 +99,10 @@ export async function getClientFinanceState(year: number): Promise<ClientFinance
       created_at AS createdAt, updated_at AS updatedAt FROM client_monthly_retainers WHERE year = ? ORDER BY client_id, month`)
       .bind(year).all<Record<string, unknown>>(),
     database.prepare(`SELECT client_id AS clientId,
-      SUM(CASE WHEN type = 'charge' THEN amount ELSE 0 END) AS totalCharges,
-      SUM(CASE WHEN type = 'payment' THEN amount ELSE 0 END) AS totalPaid,
-      SUM(CASE WHEN type = 'credit' THEN amount ELSE 0 END) AS totalCredited,
-      SUM(CASE WHEN type = 'refund' THEN amount ELSE 0 END) AS totalRefunded
+      SUM(CASE WHEN type = 'charge' THEN amount*ledger_sign ELSE 0 END) AS totalCharges,
+      SUM(CASE WHEN type = 'payment' THEN amount*ledger_sign ELSE 0 END) AS totalPaid,
+      SUM(CASE WHEN type = 'credit' THEN amount*ledger_sign ELSE 0 END) AS totalCredited,
+      SUM(CASE WHEN type = 'refund' THEN amount*ledger_sign ELSE 0 END) AS totalRefunded
       FROM client_financial_transactions GROUP BY client_id`).all<Record<string, unknown>>(),
     database.prepare(`SELECT d.client_id AS clientId, SUM(d.total) AS totalInvoiced
       FROM documents d

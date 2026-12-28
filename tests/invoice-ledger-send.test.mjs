@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 test('Send To explicitly posts one invoice debit, preserves receipts and blocks stale or unauthorized sends',async()=>{
   process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
   await mkdir('work',{recursive:true});
-  await build({stdin:{contents:"export {GET,POST} from './app/api/state/route'; export {database} from './app/lib/database'; export {getClientLedgerState,mutateClientLedger} from './app/lib/client-ledger'; export {reconcileInvoicePaymentStatement} from './app/lib/invoice-payments'; export {archiveStatement,restoreTrash} from './app/lib/trash';",resolveDir:process.cwd()},outfile:'work/invoice-ledger-send-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){
+  await build({stdin:{contents:"export {GET,POST} from './app/api/state/route'; export {database} from './app/lib/database'; export {getClientLedgerState,mutateClientLedger} from './app/lib/client-ledger'; export {reconcileInvoicePaymentStatement,setPartialInvoicePayment} from './app/lib/invoice-payments'; export {archiveStatement,restoreTrash} from './app/lib/trash';",resolveDir:process.cwd()},outfile:'work/invoice-ledger-send-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){
     b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'fixture'}));
     b.onResolve({filter:/document-notices$/},()=>({path:'notice',namespace:'fixture'}));
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
@@ -162,4 +162,84 @@ test('Send To explicitly posts one invoice debit, preserves receipts and blocks 
   const sent=await find(staffInvoice.id);assert.equal(sent.ledgerPosted,true);assert.equal(sent.status,'Paid');assert.equal(sent.paid,1000);
   assert.equal((await ledger()).entries.filter(e=>e.source==='invoice'&&e.documentId===staffInvoice.id).length,1);
   assert.deepEqual((await db.prepare('SELECT * FROM client_financial_transactions WHERE document_id=?').bind(staffInvoice.id).all()).results,receipt,'Explicit Send To retains the existing receipt without duplication');
+
+  // Signed client movements retain their side and reconcile the invoice from net settlement.
+  const signedInvoice=await create();await ok(send(signedInvoice));
+  const addSigned=async(documentId,type,amountCents,description)=>{
+    const requestId=crypto.randomUUID();
+    await app.mutateClientLedger({...movement,requestId,documentId,type,amountCents,description},admin);
+    return (await db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=?').bind('client-ledger:'+requestId).first());
+  };
+  await addSigned(signedInvoice.id,'payment',80000,'Original payment');
+  await addSigned(signedInvoice.id,'payment',-20000,'Payment correction');
+  let signedView=await find(signedInvoice.id);
+  assert.equal(signedView.paid,600);assert.equal(signedView.remaining,400);assert.equal(signedView.status,'Partially paid');
+  await addSigned(signedInvoice.id,'credit',-10000,'Credit correction');
+  signedView=await find(signedInvoice.id);assert.equal(signedView.paid,600);assert.equal(signedView.remaining,500);
+  assert.equal((await ledger()).invoices.find(d=>d.id===signedInvoice.id).remainingCents,50000);
+  const signedBeforeBounds=(await db.prepare('SELECT * FROM client_financial_transactions WHERE document_id=? ORDER BY id').bind(signedInvoice.id).all()).results;
+  for(const [type,amountCents] of [['credit',-60000],['refund',-60000],['credit',60000]]){
+    await assert.rejects(()=>addSigned(signedInvoice.id,type,amountCents,'Invalid net settlement'),/account changed|settle/i);
+    assert.deepEqual((await db.prepare('SELECT * FROM client_financial_transactions WHERE document_id=? ORDER BY id').bind(signedInvoice.id).all()).results,signedBeforeBounds,'Bounds are checked against signed net settlement and roll back atomically');
+  }
+  await ok({action:'saveDocument',data:{...base,id:signedInvoice.id,items:[{...base.items[0],unitPrice:550}]}});
+  assert.equal((await find(signedInvoice.id)).remaining,50,'The invoice can be reduced below gross payments when net settlement is lower');
+  assert.equal((await post({action:'saveDocument',data:{...base,id:signedInvoice.id,items:[{...base.items[0],unitPrice:499}]}})).status,400);
+  await addSigned(signedInvoice.id,'payment',5000,'Last payment');assert.equal((await find(signedInvoice.id)).status,'Paid');
+  const negativeReceipt=await addSigned(signedInvoice.id,'payment',-5000,'Last payment correction');
+  assert.equal((await find(signedInvoice.id)).status,'Partially paid');assert.equal((await find(signedInvoice.id)).remaining,50);
+  const negativeEntry=(await ledger()).entries.find(e=>e.source==='transaction'&&e.id===negativeReceipt.id);
+  await app.mutateClientLedger({action:'deleteEntry',id:negativeEntry.id,source:'transaction',version:negativeEntry.version},admin);
+  assert.equal((await find(signedInvoice.id)).status,'Paid');
+  const negativeTrash=await db.prepare("SELECT id FROM trash_items WHERE source_table='client_financial_transactions' AND source_id=? ORDER BY id DESC").bind(negativeReceipt.id).first();
+  await app.restoreTrash(negativeTrash.id);
+  assert.equal((await find(signedInvoice.id)).status,'Partially paid');assert.equal((await find(signedInvoice.id)).remaining,50);
+  assert.equal((await db.prepare('SELECT ledger_sign FROM client_financial_transactions WHERE id=?').bind(negativeReceipt.id).first()).ledger_sign,-1,'Trash restores the negative sign rather than a positive receipt');
+  const archiveSigned=await app.archiveStatement('documents','id=?',[signedInvoice.id],admin);
+  await db.batch([archiveSigned,db.prepare('DELETE FROM documents WHERE id=?').bind(signedInvoice.id)]);
+  const signedTrash=await db.prepare("SELECT id FROM trash_items WHERE source_table='documents' AND source_id=? ORDER BY id DESC").bind(signedInvoice.id).first();
+  await app.restoreTrash(signedTrash.id);
+  signedView=await find(signedInvoice.id);assert.equal(signedView.status,'Partially paid');assert.equal(signedView.paid,600);assert.equal(signedView.remaining,50,'Invoice restoration relinks and validates signed settlements');
+
+  // The named payment helper must not duplicate money or ignore a signed credit adjustment.
+  const fullSigned=await create({items:[{...base.items[0],unitPrice:100}]});await ok(send(fullSigned));
+  await addSigned(fullSigned.id,'payment',8000,'Paid eighty');await addSigned(fullSigned.id,'credit',-2000,'Reverse twenty of credit');
+  await app.setPartialInvoicePayment(fullSigned.id,0,admin.userId,true);
+  let namedPayment=await db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=?').bind('invoice-payment:'+fullSigned.id).first();
+  assert.equal(namedPayment.amount,40);assert.equal(namedPayment.ledger_sign,1);assert.equal((await find(fullSigned.id)).status,'Paid');assert.equal((await find(fullSigned.id)).paid,120);assert.equal((await find(fullSigned.id)).remaining,0);
+  await app.setPartialInvoicePayment(fullSigned.id,0,admin.userId,true);
+  assert.equal((await db.prepare('SELECT COUNT(*) n FROM client_financial_transactions WHERE document_id=?').bind(fullSigned.id).first()).n,3,'Repeating full payment updates the one named receipt');
+  await app.setPartialInvoicePayment(fullSigned.id,100,admin.userId,false);
+  assert.equal((await find(fullSigned.id)).remaining,20);
+  const namedLedger=(await ledger()).entries.find(e=>e.source==='transaction'&&e.id===namedPayment.id);
+  await app.mutateClientLedger({...movement,requestId:crypto.randomUUID(),id:namedPayment.id,version:namedLedger.version,documentId:fullSigned.id,amountCents:-2000},admin);
+  assert.equal((await find(fullSigned.id)).remaining,60);
+  await app.setPartialInvoicePayment(fullSigned.id,0,admin.userId,true);
+  namedPayment=await db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=?').bind('invoice-payment:'+fullSigned.id).first();
+  assert.equal(namedPayment.amount,40);assert.equal(namedPayment.ledger_sign,1,'The named helper explicitly resets a previous negative correction to positive');assert.equal((await find(fullSigned.id)).remaining,0);
+
+  // A negative refund settles an invoice without inventing an inferred payment.
+  for(const paidAmount of [0,50]){
+    const refundInvoice=await create({items:[{...base.items[0],unitPrice:100}]});await ok(send(refundInvoice));
+    if(paidAmount)await addSigned(refundInvoice.id,'payment',paidAmount*100,'Actual payment');
+    await addSigned(refundInvoice.id,'refund',-(100-paidAmount)*100,'Negative refund adjustment');
+    const refundView=await find(refundInvoice.id),refundLedger=(await ledger()).invoices.find(d=>d.id===refundInvoice.id);
+    assert.equal(refundView.status,'Paid');assert.equal(refundView.paid,paidAmount,'Paid status cannot create a synthetic payment when a signed refund settles the rest');assert.equal(refundView.remaining,0);
+    assert.equal(refundLedger.paidCents,paidAmount*100);assert.equal(refundLedger.remainingCents,0);
+  }
+
+  // A sign-only write changes the optimistic snapshot even without amount/date/status changes.
+  const raceInvoice=await create({items:[{...base.items[0],unitPrice:100}]});await ok(send(raceInvoice));
+  await addSigned(raceInvoice.id,'payment',5000,'Race payment');const raceCredit=await addSigned(raceInvoice.id,'credit',1000,'Race credit');
+  const batchBefore=db.batch;let flipped=false;
+  db.batch=async statements=>{
+    if(!flipped&&statements.some(s=>s.sql.includes('INSERT INTO invoice_payment_guard'))){flipped=true;await db.prepare('UPDATE client_financial_transactions SET ledger_sign=-1 WHERE id=?').bind(raceCredit.id).run();}
+    return batchBefore.call(db,statements);
+  };
+  try{await assert.rejects(()=>app.setPartialInvoicePayment(raceInvoice.id,70,admin.userId,false),/invoice_payment_unchanged/);}finally{db.batch=batchBefore;}
+  assert.equal(flipped,true);assert.equal((await db.prepare('SELECT COUNT(*) n FROM client_financial_transactions WHERE source_key=?').bind('invoice-payment:'+raceInvoice.id).first()).n,0);assert.equal((await find(raceInvoice.id)).remaining,60,'A stale partial-payment write cannot ignore a concurrent sign change');
+  const raceBefore=await find(raceInvoice.id);
+  globalThis.invoiceBlobHook=async()=>{globalThis.invoiceBlobHook=null;await db.prepare('UPDATE client_financial_transactions SET ledger_sign=1 WHERE id=?').bind(raceCredit.id).run();};
+  assert.equal((await post({action:'saveDocument',data:{...base,id:raceInvoice.id,project:'Stale signed edit',items:[{...base.items[0],unitPrice:100}]}})).status,409);
+  const raceAfter=await find(raceInvoice.id);assert.equal(raceAfter.project,raceBefore.project);assert.equal(raceAfter.pdfKey,raceBefore.pdfKey);assert.equal(raceAfter.remaining,40,'The state route includes signs in both settlement reads and its concurrent-save guard');
 });

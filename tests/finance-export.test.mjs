@@ -9,7 +9,7 @@ await mkdir('work',{recursive:true});
 await build({entryPoints:['app/lib/finance-export.ts'],outfile:'work/finance-export-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
 const {createFinancePdf,createFinanceWorkbook}=await import('../work/finance-export-test.mjs');
 await build({entryPoints:['app/lib/finance-reports.ts'],outfile:'work/finance-export-reports-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external'});
-const {treasuryReport}=await import('../work/finance-export-reports-test.mjs');
+const {treasuryReport,clientStatementReport}=await import('../work/finance-export-reports-test.mjs');
 const assets={logo:'data:image/png;base64,'+(await readFile('public/fmg-logo-pdf.png')).toString('base64'),regularFont:(await readFile('public/arial.ttf')).toString('base64'),boldFont:(await readFile('public/arial-bold.ttf')).toString('base64')};
 const report={
  title:'كشف حساب عميل',subtitle:'عميل تجريبي | ديسمبر 2026 | الحركات الظاهرة',filename:'FMG-Fixture',currency:'EGP',landscape:true,
@@ -94,6 +94,24 @@ test('treasury method balances remain a styled numeric section separate from fil
  const longSection={...source,sections:[{...source.sections[0],rows:Array.from({length:35},(_,index)=>({...source.sections[0].rows[index%3],method:`METHOD-${index+1}`}))}]};
  const multiPage=await createFinancePdf(longSection,assets);assert.ok(multiPage.getNumberOfPages()>1);
  await writeFile('work/finance-treasury-balances-long-review.pdf',new Uint8Array(multiPage.output('arraybuffer')));
+});
+
+test('client account exports retain negative debit and credit columns and the resulting balance',async()=>{
+ const account={clientId:1,name:'عميل تجريبي',openingCents:100000,debitCents:-12550,creditCents:-5000,balanceCents:92450};
+ const debit={date:'2026-12-01',category:'تصحيح',sourceLabel:'Account movement',description:'Debit adjustment',reference:'D-1',paymentMethod:'',debitCents:-12550,creditCents:0,balanceCents:87450,isOpening:false};
+ const credit={...debit,date:'2026-12-02',category:'تسوية',sourceLabel:'تسوية',description:'Credit adjustment',reference:'C-1',debitCents:0,creditCents:-5000,balanceCents:92450};
+ const source=clientStatementReport(account,[debit,credit],{year:2026,currency:'EGP',periodLabel:'December 2026'});
+ const workbook=await createFinanceWorkbook(source,assets);
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(await workbook.xlsx.writeBuffer());
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.getCell('E9').value,-125.5);assert.equal(sheet.getCell('F9').value,0);assert.equal(sheet.getCell('G9').value,874.5);
+ assert.equal(sheet.getCell('E10').value,0);assert.equal(sheet.getCell('F10').value,-50);assert.equal(sheet.getCell('G10').value,924.5);
+ assert.equal(sheet.getCell('F10').type,ExcelJS.ValueType.Number);assert.match(sheet.getCell('F10').numFmt,/;\[Red\]\(#,##0\.00\);/);assert.match(sheet.getCell('B10').value,/تسوية/);
+ assert.deepEqual(source.summary.map(row=>row.value),[1000,-125.5,-50,924.5]);
+ const rendered=[],listener=['preProcessText',function(args){rendered.push(args.text);}];jsPDF.API.events.push(listener);
+ try{assert.equal((await createFinancePdf(source,assets)).getNumberOfPages(),1);}finally{jsPDF.API.events.splice(jsPDF.API.events.indexOf(listener),1);}
+ const texts=rendered.flat(Infinity).filter(value=>typeof value==='string');
+ assert.ok(texts.filter(value=>value==='-125.50').length>=2);assert.ok(texts.filter(value=>value==='-50.00').length>=2);assert.ok(texts.filter(value=>value==='924.50').length>=2);
 });
 
 test('negative expenses export in their own column with an increased closing balance',async()=>{

@@ -9,7 +9,7 @@ test("portal owners see assigned active clients and schedule one designer task p
   const bundle = new URL("../work/portal-planning-test.mjs", import.meta.url);
   const mocks = {
     "auth-server": "export const getSession=()=>globalThis.viewer; export const requirePermission=()=>null;",
-    "client-accounts": "export const ensureClientAccountsDatabase=()=>{}; export const getClientAccount=id=>({client:{id},invoices:[],summaries:[]});",
+    "client-accounts": "export const ensureClientAccountsDatabase=()=>{}; export const ensureClientTransactionSign=()=>{}; export const getClientAccount=id=>({client:{id},invoices:[],summaries:[]});",
     "notifications": "export const notifyUsers=ids=>globalThis.recipient=ids;",
   };
   await build({ stdin:{contents:"export * from './app/api/client-portal/route';export {database} from './app/lib/database';export {getTasksState} from './app/lib/tasks';export {prepareStandardMonth} from './app/lib/standard-tasks';", resolveDir:process.cwd()}, outfile:fileURLToPath(bundle),bundle:true,platform:"node",format:"esm",packages:"external",

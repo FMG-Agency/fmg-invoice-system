@@ -68,7 +68,17 @@ export async function ensureClientAccountsDatabase() {
       if (!/duplicate column name/i.test(error instanceof Error ? error.message : String(error))) throw error;
     }
   }
+  await ensureClientTransactionSign();
   await database.batch(schemaStatements.slice(1).map((statement) => database.prepare(statement)));
+}
+
+/** Add a sign without rewriting historical amounts or rebuilding the ledger table. */
+export async function ensureClientTransactionSign() {
+  const columns = await database.prepare("PRAGMA table_info(client_financial_transactions)").all<{name:string}>();
+  if (!columns.results.some(column => column.name === 'ledger_sign')) {
+    try { await database.prepare('ALTER TABLE client_financial_transactions ADD COLUMN ledger_sign INTEGER NOT NULL DEFAULT 1 CHECK(ledger_sign IN (-1,1))').run(); }
+    catch (error) { if (!/duplicate column name/i.test(String(error))) throw error; }
+  }
 }
 
 type ClientRow = Record<string, unknown>;
@@ -90,7 +100,7 @@ function mapDocument(record: ClientRow, transactions: ClientFinancialTransaction
   const total = numberValue(record.total);
   const status = String(record.status ?? "Draft");
   const movement = documentTransactionTotals(transactions, numberValue(record.id));
-  const inferredPaid = status === "Paid" ? Math.max(0, total - movement.paid - movement.credited) : 0;
+  const inferredPaid = status === "Paid" ? Math.max(0, total - movement.paid - movement.credited + movement.refunded) : 0;
   const financiallyActive = !["Draft", "Rejected"].includes(status);
   const remaining = financiallyActive
     ? Math.max(0, total - movement.paid - movement.credited - inferredPaid + movement.refunded)
@@ -157,7 +167,7 @@ export async function getClientAccount(clientId: number): Promise<ClientAccountS
       valid_until AS validUntil, project, status, total, currency
       FROM documents WHERE client_id = ? ORDER BY date DESC, id DESC`).bind(clientId).all<ClientRow>(),
     database.prepare(`SELECT t.id, t.client_id AS clientId, t.document_id AS documentId,
-      COALESCE(d.generated_code, '') AS documentCode, t.type, t.amount, t.currency,
+      COALESCE(d.generated_code, '') AS documentCode, t.type, t.amount*t.ledger_sign AS amount, t.currency,
       t.transaction_date AS transactionDate, t.payment_method AS paymentMethod,
       t.reference, t.notes, t.source_key AS sourceKey, t.created_by AS createdBy,
       COALESCE(u.display_name, u.username, '') AS createdByName,

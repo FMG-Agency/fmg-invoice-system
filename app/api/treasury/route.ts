@@ -84,7 +84,7 @@ export async function POST(request:Request) {
     statements.push(database.prepare(`INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,payment_method,reference,notes,source_key,created_by)
       SELECT e.client_id,CASE WHEN e.income_sign<0 THEN 'refund' ELSE 'payment' END,e.amount_cents/100.0,'EGP',e.date,m.name,e.reference,e.description,?,?
       FROM treasury_entries e JOIN treasury_methods m ON m.id=e.method_id WHERE e.id=? AND e.ledger_linked=1
-      ON CONFLICT(source_key) WHERE source_key<>'' DO UPDATE SET client_id=excluded.client_id,type=excluded.type,amount=excluded.amount,transaction_date=excluded.transaction_date,payment_method=excluded.payment_method,reference=excluded.reference,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP`).bind('treasury-payment:'+p.id,session.userId,p.id));
+      ON CONFLICT(source_key) WHERE source_key<>'' DO UPDATE SET client_id=excluded.client_id,type=excluded.type,amount=excluded.amount,ledger_sign=1,transaction_date=excluded.transaction_date,payment_method=excluded.payment_method,reference=excluded.reference,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP`).bind('treasury-payment:'+p.id,session.userId,p.id));
     statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=? AND NOT EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND ledger_linked=1)').bind('treasury-payment:'+p.id,p.id));
    } else if(p.action==='delete') statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+p.id));
    statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(p.month),database.prepare('DELETE FROM treasury_guard'));

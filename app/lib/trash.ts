@@ -2,6 +2,7 @@ import { database, type DatabaseStatement } from './database';
 import type { AuthSession } from './auth-server';
 import { del } from '@vercel/blob';
 import { reconcileInvoicePaymentStatement } from './invoice-payments';
+import { ensureClientTransactionSign } from './client-accounts';
 
 const kinds: Record<string,string> = {client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
 type Row = Record<string, unknown>;
@@ -77,7 +78,7 @@ export async function listTrash(){
   return (await database.prepare("SELECT id,kind,title,deleted_by AS deletedBy,deleted_at AS deletedAt,expires_at AS expiresAt FROM trash_items WHERE expires_at>datetime('now') ORDER BY deleted_at DESC,id DESC").all()).results;
 }
 function restoredInvoiceSettlementGuard(documentId:number) {
-  const settled = `(SELECT COALESCE(SUM(CASE WHEN t.type IN ('payment','credit') THEN CAST(ROUND(t.amount*100) AS INTEGER) WHEN t.type='refund' THEN -CAST(ROUND(t.amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions t WHERE t.document_id=d.id)`;
+  const settled = `(SELECT COALESCE(SUM(CASE WHEN t.type IN ('payment','credit') THEN CAST(ROUND(t.amount*100) AS INTEGER)*t.ledger_sign WHEN t.type='refund' THEN -CAST(ROUND(t.amount*100) AS INTEGER)*t.ledger_sign ELSE 0 END),0) FROM client_financial_transactions t WHERE t.document_id=d.id)`;
   return database.prepare(`INSERT INTO trash_finance_restore_guard(value) SELECT CASE WHEN EXISTS(
     SELECT 1 FROM documents d WHERE d.id=? AND d.type='invoice'
       AND NOT EXISTS(SELECT 1 FROM client_financial_transactions t WHERE t.document_id=d.id AND (t.client_id<>d.client_id OR t.currency<>d.currency OR t.type='charge'))
@@ -139,6 +140,7 @@ export async function restoreTrash(id:number){
   const photo=String(item.source_table).endsWith(':photo');
   const table=String(item.source_table).replace(':photo','');if(!kinds[table] && !(photo&&table==='production_locations')) throw new Error('Unsupported trash type');
   const snapshot=JSON.parse(String(item.snapshot_json)) as Snapshot;
+  if((table==='client_financial_transactions'||(table==='documents'&&snapshot.row.type==='invoice'))&&await exists('client_financial_transactions')) await ensureClientTransactionSign();
   const statements:DatabaseStatement[]=[database.prepare("INSERT INTO trash_restore_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM trash_items WHERE id=? AND expires_at>datetime('now')) THEN 1 ELSE 0 END").bind(id)];
   const invoiceLink=await invoiceLinkRestore(table,snapshot,Number(item.source_id));
   statements.push(...invoiceLink.before);

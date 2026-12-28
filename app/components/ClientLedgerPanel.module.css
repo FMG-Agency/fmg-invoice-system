@@ -234,6 +234,16 @@
 .formGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .formGrid label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; font-weight: 650; min-width: 0; }
 .formGrid label > small { font-weight: 400; }
+.amountField { display:grid; align-content:start; gap:8px; min-width:0; }
+.amountControl { display:flex; align-items:stretch; gap:8px; min-width:0; }
+.formGrid .amountControl>input { flex:1 1 90px; width:0; min-width:0; text-align:right; font-variant-numeric:tabular-nums; }
+.amountControl>input[aria-invalid="true"] { border-color:#d46161; }
+.amountSigns { display:flex; gap:3px; flex:0 0 auto; padding:3px; border:1px solid var(--line); background:var(--surface-2); border-radius:10px; }
+.dialog .amountSigns button { min-height:34px; padding:4px 7px; gap:4px; border-radius:7px; background:transparent; border-color:transparent; font-size:11px; }
+.amountSigns button span { font-size:19px; line-height:1; font-weight:500; }
+.dialog .amountSigns .signPositive { color:#145f40; background:#dff5e9; border-color:#83c7a3; }
+.dialog .amountSigns .signNegative { color:#8f2d28; background:#ffe4e1; border-color:#eaa29c; }
+.dialog .amountHint { margin:0; color:var(--muted); font-size:10px; line-height:1.7; }
 .formGrid input, .formGrid select, .formGrid textarea { width: 100%; }
 .formGrid textarea { resize: vertical; min-height: 82px; }
 .formGrid input[type="number"], .formGrid input[type="date"] { direction: ltr; text-align: right; }

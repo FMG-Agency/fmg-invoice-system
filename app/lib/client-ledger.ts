@@ -7,7 +7,7 @@ import type { AuthSession } from './auth-server';
 import type { ClientLedgerAccount, ClientLedgerEntry, ClientLedgerInvoice, ClientLedgerPlan, ClientLedgerState, LedgerClientStatus } from './client-ledger-types';
 
 const money = z.number().int().min(-100_000_000_000).max(100_000_000_000);
-const positiveMoney = money.refine(value => value > 0, 'Enter an amount greater than zero.');
+const nonzeroMoney = money.refine(value => value !== 0, 'Enter a non-zero amount.');
 const id = z.number().int().positive();
 const year = z.number().int().min(2000).max(2100);
 const currency = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/);
@@ -25,7 +25,7 @@ export const clientLedgerQuery = z.object({ year, month: z.number().int().min(1)
 export type ClientLedgerQuery = z.infer<typeof clientLedgerQuery>;
 export const clientLedgerAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('saveProfile'), clientId: id, version: z.number().int().nonnegative(), agencyKey: z.string().trim().min(1).max(80), status, activity: z.string().trim().max(300), startDate: z.union([date, z.literal('')]), paymentSchedule: z.string().trim().max(300), monthlyFeeCents: money.refine(v => v >= 0), contractStatus: z.string().trim().max(200), relationshipStage: z.string().trim().max(300), notes: z.string().trim().max(5000) }),
-  z.object({ action: z.literal('saveTransaction'), id: id.optional(), version: version.optional(), requestId: z.string().uuid(), clientId: id, documentId: id.nullable(), type: z.enum(['charge', 'payment', 'credit', 'refund']), amountCents: positiveMoney, currency, date, ...descriptions }),
+  z.object({ action: z.literal('saveTransaction'), id: id.optional(), version: version.optional(), requestId: z.string().uuid(), clientId: id, documentId: id.nullable(), type: z.enum(['charge', 'payment', 'credit', 'refund']), amountCents: nonzeroMoney, currency, date, ...descriptions }),
   z.object({ action: z.literal('saveHistory'), id, version, clientId: id, date: z.union([date, z.literal('')]), ...descriptions, debitCents: money, creditCents: money, isOpening: z.boolean() }),
   z.object({ action: z.literal('deleteEntry'), id, source: z.enum(['history', 'transaction']), version }),
   z.object({ action: z.literal('savePlan'), clientId: id, year, month: z.number().int().min(1).max(12), amountCents: money.refine(v => v >= 0), status: z.enum(['planned', 'confirmed', 'paused']), notes: z.string().trim().max(2000), version }),
@@ -51,7 +51,7 @@ export function invoiceLedgerSql(alias = 'd') {
 }
 const transactionVersion = (alias = '') => {
   const p = alias ? `${alias}.` : '';
-  return `json_object('id',${p}id,'client_id',${p}client_id,'document_id',${p}document_id,'type',${p}type,'amount',${p}amount,'currency',${p}currency,'date',${p}transaction_date,'method',${p}payment_method,'reference',${p}reference,'notes',${p}notes,'source_key',${p}source_key,'description',${p}ledger_description,'category',${p}ledger_category,'created_at',${p}created_at,'updated_at',${p}updated_at)`;
+  return `json_object('id',${p}id,'client_id',${p}client_id,'document_id',${p}document_id,'type',${p}type,'amount',${p}amount,'sign',${p}ledger_sign,'currency',${p}currency,'date',${p}transaction_date,'method',${p}payment_method,'reference',${p}reference,'notes',${p}notes,'source_key',${p}source_key,'description',${p}ledger_description,'category',${p}ledger_category,'created_at',${p}created_at,'updated_at',${p}updated_at)`;
 };
 const planVersion = `json_object('id',id,'amount',amount,'status',status,'notes',notes,'updated_at',updated_at)`;
 
@@ -125,15 +125,16 @@ export async function getClientLedgerState(input: ClientLedgerQuery): Promise<Cl
     // A treasury income reversal reduces the credit column while keeping its original
     // refund storage and net balance. Ordinary client refunds remain debit movements.
     const treasurySettlement = treasury && type === 'refund';
-    const amount = toCents(row.amount);
-    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement ? 'تسوية' : ''), description: s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
+    const amount = toCents(row.amount) * n(row.ledger_sign ?? 1);
+    const negativeCredit = amount < 0 && ['payment', 'credit'].includes(type);
+    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement || negativeCredit ? 'تسوية' : ''), description: s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : negativeCredit ? 'تسوية' : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
   }
   const invoices: ClientLedgerInvoice[] = [];
   for (const row of documents) {
     const linked = transactions.filter(t => n(t.document_id) === n(row.id));
-    const paid = linked.filter(t => t.type === 'payment').reduce((sum, t) => sum + toCents(t.amount), 0);
-    const credited = linked.filter(t => t.type === 'credit').reduce((sum, t) => sum + toCents(t.amount), 0);
-    const refunded = linked.filter(t => t.type === 'refund').reduce((sum, t) => sum + toCents(t.amount), 0);
+    const paid = linked.filter(t => t.type === 'payment').reduce((sum, t) => sum + toCents(t.amount) * n(t.ledger_sign ?? 1), 0);
+    const credited = linked.filter(t => t.type === 'credit').reduce((sum, t) => sum + toCents(t.amount) * n(t.ledger_sign ?? 1), 0);
+    const refunded = linked.filter(t => t.type === 'refund').reduce((sum, t) => sum + toCents(t.amount) * n(t.ledger_sign ?? 1), 0);
     const total = toCents(row.total);
     const inferred = row.status === 'Paid' ? Math.max(0, total - paid - credited + refunded) : 0;
     invoices.push({ id: n(row.id), code: s(row.generated_code), clientId: n(row.client_id), date: s(row.date), currency: s(row.currency), totalCents: total, paidCents: paid + inferred, remainingCents: Math.max(0, total - paid - inferred - credited + refunded), status: s(row.status), excluded: Boolean(row.excluded) });
@@ -211,7 +212,7 @@ export async function sendInvoiceToLedger(documentId: number, version: string, c
     reconcileInvoicePaymentStatement(documentId),
   ]);
 }
-const settledSql = `(SELECT COALESCE(SUM(CASE WHEN type IN ('payment','credit') THEN CAST(ROUND(amount*100) AS INTEGER) WHEN type='refund' THEN -CAST(ROUND(amount*100) AS INTEGER) ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=documents.id)`;
+const settledSql = `(SELECT COALESCE(SUM(CASE WHEN type IN ('payment','credit') THEN CAST(ROUND(amount*100) AS INTEGER)*ledger_sign WHEN type='refund' THEN -CAST(ROUND(amount*100) AS INTEGER)*ledger_sign ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=documents.id)`;
 function validSettlement(documentId: number) {
   return guard(`EXISTS(SELECT 1 FROM documents WHERE id=? AND ${settledSql}>=0 AND ${settledSql}<=CAST(ROUND(total*100) AS INTEGER))`, documentId);
 }
@@ -290,18 +291,18 @@ export async function mutateClientLedger(input: ClientLedgerAction, session: Pic
     if (!doc || n(doc.client_id) !== p.clientId || doc.currency !== p.currency || !activeInvoice(doc.status)) throw new ClientLedgerError('Choose a sent or approved invoice for the same client and currency.');
     statements.push(guard("EXISTS(SELECT 1 FROM documents WHERE id=? AND type='invoice' AND client_id=? AND currency=? AND status IN ('Sent','Approved','Paid','Partially paid'))",p.documentId,p.clientId,p.currency));
   }
-  if (old) statements.push(database.prepare(`UPDATE client_financial_transactions SET client_id=?,document_id=?,type=?,amount=?,currency=?,transaction_date=?,payment_method=?,reference=?,notes=?,ledger_description=?,ledger_category=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(p.clientId,p.documentId,p.type,p.amountCents/100,p.currency,p.date,p.paymentMethod,p.reference,p.description,p.description,p.category,p.id));
+  if (old) statements.push(database.prepare(`UPDATE client_financial_transactions SET client_id=?,document_id=?,type=?,amount=?,ledger_sign=?,currency=?,transaction_date=?,payment_method=?,reference=?,notes=?,ledger_description=?,ledger_category=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(p.clientId,p.documentId,p.type,Math.abs(p.amountCents)/100,p.amountCents<0?-1:1,p.currency,p.date,p.paymentMethod,p.reference,p.description,p.description,p.category,p.id));
   else {
     const key = `client-ledger:${p.requestId}`;
     const duplicate = await database.prepare('SELECT * FROM client_financial_transactions WHERE source_key=?').bind(key).first<Row>();
-    const args = [p.clientId,p.documentId,p.type,p.amountCents/100,p.currency,p.date,p.paymentMethod,p.reference,p.description,p.description,p.category];
-    const same = 'client_id=? AND document_id IS ? AND type=? AND amount=? AND currency=? AND transaction_date=? AND payment_method=? AND reference=? AND notes=? AND ledger_description=? AND ledger_category=?';
+    const args = [p.clientId,p.documentId,p.type,Math.abs(p.amountCents)/100,p.amountCents<0?-1:1,p.currency,p.date,p.paymentMethod,p.reference,p.description,p.description,p.category];
+    const same = 'client_id=? AND document_id IS ? AND type=? AND amount=? AND ledger_sign=? AND currency=? AND transaction_date=? AND payment_method=? AND reference=? AND notes=? AND ledger_description=? AND ledger_category=?';
     if (duplicate) {
       if (!await database.prepare(`SELECT 1 FROM client_financial_transactions WHERE source_key=? AND ${same}`).bind(key,...args).first()) throw new ClientLedgerError('This request was already used for a different receipt.',409);
       return;
     }
     statements.push(guard(`NOT EXISTS(SELECT 1 FROM client_financial_transactions WHERE source_key=?) OR EXISTS(SELECT 1 FROM client_financial_transactions WHERE source_key=? AND ${same})`,key,key,...args));
-    statements.push(database.prepare(`INSERT INTO client_financial_transactions(client_id,document_id,type,amount,currency,transaction_date,payment_method,reference,notes,ledger_description,ledger_category,source_key,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) WHERE source_key<>'' DO NOTHING`).bind(...args,key,session.userId));
+    statements.push(database.prepare(`INSERT INTO client_financial_transactions(client_id,document_id,type,amount,ledger_sign,currency,transaction_date,payment_method,reference,notes,ledger_description,ledger_category,source_key,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) WHERE source_key<>'' DO NOTHING`).bind(...args,key,session.userId));
   }
   for (const docId of new Set([oldDocument,p.documentId].filter((value): value is number => value !== null))) statements.push(validSettlement(docId),reconcileInvoicePaymentStatement(docId));
   await runGuarded(statements);

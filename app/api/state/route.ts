@@ -321,9 +321,9 @@ async function getState() {
       d.category_id AS categoryId, d.date, d.valid_until AS validUntil, d.prepared_by AS preparedBy,
       d.currency, d.project, d.status, d.items_json AS itemsJson, d.subtotal, d.discount, d.tax,
       ${invoiceLedgerSql().posted} AS ledgerPosted,${invoiceLedgerSql().excluded} AS ledgerExcluded,${invoiceLedgerSql().version} AS ledgerVersion,
-      (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='payment') AS paid,
-      (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='credit') AS credited,
-      (SELECT COALESCE(SUM(amount),0) FROM client_financial_transactions WHERE document_id=d.id AND type='refund') AS refunded,
+      (SELECT COALESCE(SUM(amount*ledger_sign),0) FROM client_financial_transactions WHERE document_id=d.id AND type='payment') AS paid,
+      (SELECT COALESCE(SUM(amount*ledger_sign),0) FROM client_financial_transactions WHERE document_id=d.id AND type='credit') AS credited,
+      (SELECT COALESCE(SUM(amount*ledger_sign),0) FROM client_financial_transactions WHERE document_id=d.id AND type='refund') AS refunded,
       d.total, d.payment_terms AS paymentTerms, d.notes_exclusions AS notesExclusions,
       d.source_quotation_id AS sourceQuotationId, (SELECT id FROM documents i WHERE i.source_quotation_id=d.id) AS convertedInvoiceId,
       d.pdf_key AS pdfKey, d.production_work_order_id AS productionWorkOrderId,
@@ -585,7 +585,7 @@ export async function POST(request: Request) {
         const paid = savedInvoice = await database.prepare(`SELECT d.client_id,d.currency,d.status,d.created_at,d.total,d.items_json,d.production_work_order_id,
           ${invoiceLedgerSql().posted} AS ledgerPosted,${invoiceLedgerSql().version} AS ledgerVersion,
           (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id) AS entries,
-          (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id) AS settled
+          (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount*ledger_sign WHEN 'credit' THEN amount*ledger_sign WHEN 'refund' THEN -amount*ledger_sign ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id) AS settled
           FROM documents d WHERE d.id=?`).bind(data.id).first();
         if (!paid) return Response.json({error:"Invoice not found."},{status:404});
         if (paid.production_work_order_id !== null) {
@@ -642,7 +642,7 @@ export async function POST(request: Request) {
             ) THEN 1 ELSE 0 END`).bind(data.id,data.clientId,data.companyKey),
             database.prepare(`INSERT INTO client_ledger_guard(value) SELECT CASE WHEN EXISTS(SELECT 1 FROM documents d WHERE d.id=? AND d.created_at=? AND d.status=? AND d.client_id=? AND d.currency=? AND ${invoiceLedgerSql().posted}=? AND ${invoiceLedgerSql().version}=? AND d.items_json=? AND
               (SELECT COUNT(*) FROM client_financial_transactions WHERE document_id=d.id)=? AND
-              (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount WHEN 'credit' THEN amount WHEN 'refund' THEN -amount ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id)=?) THEN 1 ELSE 0 END`)
+              (SELECT COALESCE(SUM(CASE type WHEN 'payment' THEN amount*ledger_sign WHEN 'credit' THEN amount*ledger_sign WHEN 'refund' THEN -amount*ledger_sign ELSE 0 END),0) FROM client_financial_transactions WHERE document_id=d.id)=?) THEN 1 ELSE 0 END`)
               .bind(data.id,savedInvoice.created_at,savedInvoice.status,savedInvoice.client_id,savedInvoice.currency,savedInvoice.ledgerPosted,savedInvoice.ledgerVersion,savedInvoice.items_json,savedInvoice.entries,savedInvoice.settled),
             update,database.prepare('DELETE FROM client_ledger_guard'),
           ]);
