@@ -36,15 +36,22 @@ function errorResponse(error: unknown) {
 export async function GET(request: Request) {
   try {
     const authError = await requirePermission(request, "client_portal");
-    if (authError) return authError;
+    if (authError) {
+      authError.headers.set('Cache-Control','private, no-store');
+      authError.headers.set('Vary','Cookie');
+      return authError;
+    }
     const session = await getSession(request);
-    if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
+    if (!session) return Response.json({ error: "Authentication required." }, { status: 401, headers:{'Cache-Control':'private, no-store','Vary':'Cookie'} });
     const url = new URL(request.url);
     const requestedClientId = Number(url.searchParams.get("clientId")) || null;
-    const requestedYear = Number(url.searchParams.get("year")) || new Date().getFullYear();
-    return Response.json(await getClientPortalState(session, requestedClientId, requestedYear));
+    const requestedYear = Number(url.searchParams.get("year")) || Number(new Intl.DateTimeFormat('en', {timeZone:'Africa/Cairo',year:'numeric'}).format(new Date()));
+    return Response.json(await getClientPortalState(session, requestedClientId, requestedYear),{headers:{'Cache-Control':'private, no-store','Vary':'Cookie'}});
   } catch (error) {
-    return errorResponse(error);
+    const response = errorResponse(error);
+    response.headers.set('Cache-Control','private, no-store');
+    response.headers.set('Vary','Cookie');
+    return response;
   }
 }
 

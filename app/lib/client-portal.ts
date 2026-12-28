@@ -2,6 +2,7 @@ import {clientAccess} from './client-access';
 import { ensureTasksDatabase, taskAssignees } from "./tasks";
 import { database } from "./database";
 import { ensureClientAccountsDatabase, getClientAccount } from "./client-accounts";
+import { getClientPortalFinance } from './client-portal-finance';
 import type { AuthSession } from "./auth-server";
 import type { Client, ClientPortalPlanPart, ClientPortalState } from "../types";
 
@@ -139,9 +140,9 @@ export async function getClientPortalState(session: AuthSession, requestedClient
   const scoped = await isPortalPlanner(session);
   const clients = session.clientId === null ? await listClients(session,scoped) : [];
   const clientId = session.clientId ?? clients.find(client => client.id === requestedClientId)?.id ?? clients[0]?.id ?? null;
-  const currentYear = new Date().getFullYear();
-  const year = Number.isInteger(requestedYear) && requestedYear >= 2020 && requestedYear <= 2100 ? requestedYear : currentYear;
-  if (!clientId) return { viewerMode: session.clientId === null ? "staff" : "client", client: null, clients, year, years: [currentYear], invoices: [], summaries: [], plans: [] };
+  const currentYear = Number(new Intl.DateTimeFormat('en', {timeZone:'Africa/Cairo',year:'numeric'}).format(new Date()));
+  const year = Number.isInteger(requestedYear) && requestedYear >= 2000 && requestedYear <= 2100 ? requestedYear : currentYear;
+  if (!clientId) return { viewerMode: session.clientId === null ? "staff" : "client", client: null, clients, year, years: [currentYear], invoices: [], summaries: [], financials:null, plans: [] };
 
   let planning: ClientPortalState["planning"];
   if (session.clientId === null && (session.isAdmin || scoped)) {
@@ -152,8 +153,9 @@ export async function getClientPortalState(session: AuthSession, requestedClient
     planning = {managerId:manager?.manager_id ?? null, designers:people.designers, schedules:schedules.results, ...(session.isAdmin ? {managers:people.managers} : {})};
   }
   const account = await getClientAccount(clientId);
-  if (!account) return { viewerMode: session.clientId === null ? "staff" : "client", client: null, clients, year, years: [currentYear], invoices: [], summaries: [], plans: [] };
-  const [plansResult, yearsResult, logoResult] = await Promise.all([
+  if (!account) return { viewerMode: session.clientId === null ? "staff" : "client", client: null, clients, year, years: [currentYear], invoices: [], summaries: [], financials:null, plans: [] };
+  const mayReadFinancials = session.clientId !== null ? clientAccess(session.roleLabel).invoices : session.isAdmin || session.permissions?.includes('finance');
+  const [plansResult, yearsResult, logoResult, finance] = await Promise.all([
     database.prepare(`SELECT p.id, p.client_id AS clientId, p.year, p.month, p.part, p.title, p.url, p.notes,
         p.published, p.created_by AS createdBy, COALESCE(u.display_name, u.username, '') AS createdByName,
         p.created_at AS createdAt, p.updated_at AS updatedAt
@@ -163,11 +165,12 @@ export async function getClientPortalState(session: AuthSession, requestedClient
     database.prepare(`SELECT DISTINCT year FROM (
         SELECT CAST(substr(date, 1, 4) AS INTEGER) AS year FROM documents WHERE client_id = ? AND type = 'invoice'
         UNION SELECT year FROM client_portal_plans WHERE client_id = ?
-      ) WHERE year BETWEEN 2020 AND 2100 ORDER BY year DESC`).bind(clientId, clientId).all<Record<string, unknown>>(),
+      ) WHERE year BETWEEN 2000 AND 2100 ORDER BY year DESC`).bind(clientId, clientId).all<Record<string, unknown>>(),
     database.prepare(`SELECT CASE WHEN portal_logo_key <> '' THEN 1 ELSE 0 END AS portalLogoAvailable,
       portal_logo_updated_at AS portalLogoUpdatedAt FROM clients WHERE id = ?`).bind(clientId).first<Record<string, unknown>>(),
+    mayReadFinancials ? getClientPortalFinance(clientId,year) : Promise.resolve(null),
   ]);
-  const years = [...new Set([currentYear, year, ...yearsResult.results.map((row) => numberValue(row.year)).filter(Boolean)])].sort((left, right) => right - left);
+  const years = [...new Set([currentYear, year, ...yearsResult.results.map((row) => numberValue(row.year)).filter(Boolean), ...(finance?.years || [])])].sort((left, right) => right - left);
   return {
     viewerMode: session.clientId === null ? "staff" : "client",
     planning,
@@ -180,8 +183,9 @@ export async function getClientPortalState(session: AuthSession, requestedClient
     clients,
     year,
     years,
-    invoices: session.clientId !== null && !clientAccess(session.roleLabel).invoices ? [] : account.invoices.filter((invoice) => !["Draft", "Rejected"].includes(invoice.status)),
+    invoices: session.clientId !== null && !clientAccess(session.roleLabel).invoices ? [] : account.invoices.map(invoice=>({...invoice,...finance?.invoicePosting.get(invoice.id)})),
     summaries: [],
+    financials:finance?.financials ?? null,
     plans: session.clientId !== null && !clientAccess(session.roleLabel).plans ? [] : plansResult.results.map(mapPlan),
   };
 }

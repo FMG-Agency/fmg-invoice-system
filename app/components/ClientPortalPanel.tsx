@@ -14,11 +14,13 @@ import {
   LogOut,
   Moon,
   ReceiptText,
+  RefreshCw,
   Save,
   Sparkles,
   Sun,
   Trash2,
   UserRound,
+  Wallet,
 } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,15 +33,45 @@ import { NotificationCenter } from "./NotificationCenter";
 const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 function currentYear() {
-  return new Date().getFullYear();
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "Africa/Cairo", year: "numeric" }).format(new Date()));
 }
 
 function currentMonth() {
-  return new Date().getMonth() + 1;
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "Africa/Cairo", month: "numeric" }).format(new Date()));
 }
 
 function money(value: number, currency = "EGP") {
-  return new Intl.NumberFormat("en-EG", { style: "currency", currency, maximumFractionDigits: 0 }).format(value);
+  return new Intl.NumberFormat("en-EG", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+
+const accountMoney = (cents: number, currency: string) => money(cents / 100, currency);
+const accountBalanceLabel = (cents: number) => cents > 0 ? "Amount due" : cents < 0 ? "Credit in your favour" : "Settled";
+
+function PortalAccountBalances({ financials, onViewAccount }: { financials: ClientPortalState["financials"]; onViewAccount?: () => void }) {
+  if (!financials) return null;
+  return <section className={styles.accountOverview} aria-label="Your account balances">
+    <div className={styles.accountOverviewHeading}><div><span>YOUR ACCOUNT · {financials.year}</span><h2>A clear view of your balance</h2><p>Includes account payments and adjustments, even when a payment is not matched to an invoice.</p></div>{onViewAccount && <button type="button" onClick={onViewAccount}>View account statement <ArrowUpRight size={16} /></button>}</div>
+    <div className={styles.accountBalanceGrid}>{financials.accounts.map(account => <article key={account.currency} className={`${styles.accountBalanceCard} ${account.balanceCents > 0 ? styles.accountAmountDue : account.balanceCents < 0 ? styles.accountCredit : styles.accountSettled}`}>
+      <div><span className={styles.accountCurrency}>{account.currency}</span><span className={styles.accountBalanceIcon}>{account.balanceCents === 0 ? <CheckCircle2 size={20} /> : <Wallet size={20} />}</span></div>
+      <span className={styles.accountBalanceLabel}>{accountBalanceLabel(account.balanceCents)}</span><strong><bdi>{accountMoney(Math.abs(account.balanceCents), account.currency)}</bdi></strong><small>{account.balanceCents > 0 ? "Outstanding on your account" : account.balanceCents < 0 ? "Available credit on your account" : "No outstanding account balance"}</small>
+    </article>)}</div>
+  </section>;
+}
+
+function PortalAccountStatement({ financials }: { financials: NonNullable<ClientPortalState["financials"]> }) {
+  const [currency, setCurrency] = useState("");
+  const account = financials.accounts.find(item => item.currency === currency) || financials.accounts[0];
+  if (!account) return <PortalEmpty icon={Wallet} title="No account activity yet" body="Your account statement will appear here when FMG records a transaction." />;
+  return <section className={`${styles.portalSection} ${styles.accountStatement}`}>
+    <div className={styles.sectionHeading}><div><span>ACCOUNT STATEMENT · {financials.year}</span><h2>Your transactions</h2><p>Debit increases the amount due. Credit reduces it. Negative amounts reverse that effect.</p></div><span className={styles.securePill}><CheckCircle2 size={14} /> Private & secure</span></div>
+    {financials.accounts.length > 1 && <div className={styles.accountCurrencyTabs} role="tablist" aria-label="Statement currency">{financials.accounts.map(item => <button key={item.currency} type="button" role="tab" aria-selected={item.currency === account.currency} className={item.currency === account.currency ? styles.accountCurrencyActive : ""} onClick={() => setCurrency(item.currency)}>{item.currency}</button>)}</div>}
+    <div className={styles.statementTotals} aria-label={`${account.currency} statement totals`}><div><span>Opening balance</span><strong><bdi>{accountMoney(account.openingCents, account.currency)}</bdi></strong></div><div><span>Debit · charges</span><strong><bdi>{accountMoney(account.debitCents, account.currency)}</bdi></strong></div><div><span>Credit · payments & adjustments</span><strong><bdi>{accountMoney(account.creditCents, account.currency)}</bdi></strong></div></div>
+    <div className={styles.statementCaption}><span>{account.entries.length} {account.entries.length === 1 ? "transaction" : "transactions"} · {account.currency}</span><span>Oldest first · running balance after each transaction</span></div>
+    {account.entries.length ? <div className={styles.statementScroll} tabIndex={0} role="region" aria-label={`${account.currency} account statement, scroll horizontally to see all columns`}><table><thead><tr><th>Date</th><th>Description</th><th>Reference / payment</th><th>Debit</th><th>Credit</th><th>Running balance</th><th>Document</th></tr></thead><tbody>{account.entries.map(entry => <tr key={entry.key} className={entry.isOpening ? styles.statementOpening : ""}>
+      <td className={styles.statementDate}>{prettyDate(entry.date)}</td><td><strong>{entry.isOpening ? "Opening balance" : entry.description || entry.category || "Account transaction"}</strong>{!entry.isOpening && entry.category && <small>{entry.category}</small>}</td><td>{entry.reference || "—"}{entry.paymentMethod && <small>{entry.paymentMethod}</small>}</td><td className={styles.statementAmount}><bdi>{accountMoney(entry.debitCents, account.currency)}</bdi></td><td className={styles.statementAmount}><bdi>{accountMoney(entry.creditCents, account.currency)}</bdi></td><td className={styles.statementAmount}><strong><bdi>{accountMoney(entry.balanceCents, account.currency)}</bdi></strong></td><td>{entry.documentId ? <a href={`/api/pdf/${entry.documentId}`} target="_blank" rel="noopener noreferrer">View invoice <ArrowUpRight size={13} /></a> : "—"}</td>
+    </tr>)}</tbody><tfoot><tr><th colSpan={3}>Closing balance · {financials.year}</th><td className={styles.statementAmount}><bdi>{accountMoney(account.debitCents, account.currency)}</bdi></td><td className={styles.statementAmount}><bdi>{accountMoney(account.creditCents, account.currency)}</bdi></td><td className={styles.statementAmount}><strong><bdi>{accountMoney(account.balanceCents, account.currency)}</bdi></strong></td><td /></tr></tfoot></table></div> : <PortalEmpty icon={Wallet} title="No transactions this year" body="Any balance carried forward is included in your opening balance above." />}
+    <p className={styles.statementNote}>A positive closing balance is an amount due to FMG. A negative balance is credit in your favour. Each currency is calculated separately.</p>
+  </section>;
 }
 
 function prettyDate(value: string) {
@@ -88,19 +120,40 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
   const [state, setState] = useState<ClientPortalState | null>(null);
   const [year, setYear] = useState(currentYear());
   const [month, setMonth] = useState(currentMonth());
-  const [tab, setTab] = useState<"invoices" | "plans" | "arrivals">(rights.invoices?"invoices":"plans");
+  const [tab, setTab] = useState<"invoices" | "account" | "plans" | "arrivals">(rights.invoices?"invoices":"plans");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const requestPending = useRef(false);
+  const lastRefresh = useRef(0);
 
   useEffect(() => {
-    let active = true;
-    void fetch(`/api/client-portal?year=${year}`, { cache: "no-store" }).then(portalJson).then((result) => {
-      if (!active) return;
+    const controller = new AbortController();
+    requestPending.current = true;
+    lastRefresh.current = Date.now();
+    setLoading(true);
+    void fetch(`/api/client-portal?year=${year}`, { cache: "no-store", signal: controller.signal }).then(portalJson).then((result) => {
+      if (controller.signal.aborted) return;
       setState(result);
       setError("");
-    }).catch((reason: unknown) => active && setError(reason instanceof Error ? reason.message : "Could not load your portal.")).finally(() => active && setLoading(false));
-    return () => { active = false; };
-  }, [year]);
+    }).catch((reason: unknown) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load your portal.");
+    }).finally(() => {
+      if (!controller.signal.aborted) { requestPending.current = false; setLoading(false); }
+    });
+    return () => { controller.abort(); };
+  }, [year, refresh, roleLabel]);
+
+  useEffect(() => {
+    function refreshWhenVisible() {
+      if (document.visibilityState !== "visible" || requestPending.current || Date.now() - lastRefresh.current < 30_000) return;
+      requestPending.current = true;
+      setRefresh(value => value + 1);
+    }
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => { window.removeEventListener("focus", refreshWhenVisible); document.removeEventListener("visibilitychange", refreshWhenVisible); };
+  }, []);
 
   const title = state?.client?.companyName || state?.client?.name || displayName;
   const monthPlans = state?.plans.filter((plan) => plan.month === month && plan.published) ?? [];
@@ -108,30 +161,44 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
   return <div className={styles.portal} data-agency={state?.client?.agencyKey || "fmg"} data-auto-reload-blocked={loading ? "true" : undefined}>
     <header className={styles.portalHeader}>
       <div className={styles.portalBrand}><Image src="/fmg-logo-light.png" alt="FMG Agency" width={380} height={130} unoptimized /><span>CLIENT PORTAL</span></div>
-      <nav aria-label="Client portal navigation">{rights.invoices&&<button className={tab === "invoices" ? styles.activeTab : ""} onClick={() => setTab("invoices")}><ReceiptText size={17} /> Invoices</button>}{rights.plans&&<button className={tab === "plans" ? styles.activeTab : ""} onClick={() => setTab("plans")}><CalendarDays size={17} /> Monthly plans</button>}{rights.arrivals&&state?.client?.id===ELEVE_CLIENT_ID&&<button className={tab === "arrivals" ? styles.activeTab : ""} onClick={()=>setTab("arrivals")}>New products</button>}</nav>
-      <div className={styles.portalUser}><NotificationCenter onNavigate={() => setTab(rights.invoices?"invoices":"plans")} showToast={showToast} /><button onClick={onToggleTheme} aria-label="Toggle theme">{dark ? <Sun size={17} /> : <Moon size={17} />}</button><span><ClientBrandMark key={`header-${state?.client?.id}-${state?.client?.portalLogoUpdatedAt}`} client={state?.client} title={title} className={styles.portalUserMark} /><span><strong>{title}</strong><small>{displayName}</small></span></span><button onClick={() => void onLogout()} aria-label="Sign out"><LogOut size={17} /></button></div>
+      <nav aria-label="Client portal navigation">{rights.invoices&&<button className={tab === "invoices" ? styles.activeTab : ""} onClick={() => setTab("invoices")}><ReceiptText size={17} /> Invoices</button>}{rights.invoices&&<button className={tab === "account" ? styles.activeTab : ""} onClick={() => setTab("account")}><Wallet size={17} /> Account statement</button>}{rights.plans&&<button className={tab === "plans" ? styles.activeTab : ""} onClick={() => setTab("plans")}><CalendarDays size={17} /> Monthly plans</button>}{rights.arrivals&&state?.client?.id===ELEVE_CLIENT_ID&&<button className={tab === "arrivals" ? styles.activeTab : ""} onClick={()=>setTab("arrivals")}>New products</button>}</nav>
+      <div className={styles.portalUser}><button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading} title="Refresh portal" aria-label="Refresh portal"><RefreshCw size={17} className={loading ? styles.refreshSpin : ""} /></button><NotificationCenter onNavigate={() => setTab(rights.invoices?"invoices":"plans")} showToast={showToast} /><button onClick={onToggleTheme} aria-label="Toggle theme">{dark ? <Sun size={17} /> : <Moon size={17} />}</button><span><ClientBrandMark key={`header-${state?.client?.id}-${state?.client?.portalLogoUpdatedAt}`} client={state?.client} title={title} className={styles.portalUserMark} /><span><strong>{title}</strong><small>{displayName}</small></span></span><button onClick={() => void onLogout()} aria-label="Sign out"><LogOut size={17} /></button></div>
     </header>
 
     <main className={styles.portalMain}>
-      {loading && !state ? <div className={styles.portalLoading}><span /><strong>Preparing your private workspace…</strong></div> : error ? <div className={styles.portalError}><FileText size={24} /><h2>Portal unavailable</h2><p>{error}</p></div> : state?.client ? <>
+      {state && error && <div className={styles.refreshError} role="alert"><span>Could not refresh your portal. Your last loaded information is still shown. {error}</span><button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)}>Try again</button></div>}
+      {loading && !state ? <div className={styles.portalLoading}><span /><strong>Preparing your private workspace…</strong></div> : error && !state ? <div className={styles.portalError}><FileText size={24} /><h2>Portal unavailable</h2><p>{error}</p><button type="button" className={styles.retryButton} onClick={() => setRefresh(value => value + 1)}>Try again</button></div> : state?.client ? <>
         <section className={styles.clientWelcome}>
-          <div><span><Sparkles size={14} /> FMG × {title}</span><h1>{tab === "arrivals" ? "New arrivals, ready to capture." : tab === "invoices" ? "Your invoices, in one place." : "Every plan. Every month. One place."}</h1><p>{tab === "arrivals" ? "Keep FMG informed about new jewellery and share your photo album." : tab === "invoices" ? "Review issued invoices, see what has been paid, and open the document whenever you need it." : "Choose a month, then open Part 1 or Part 2 for the exact content period you need."}</p></div>
+          <div><span><Sparkles size={14} /> FMG × {title}</span><h1>{tab === "arrivals" ? "New arrivals, ready to capture." : tab === "account" ? "Your account. Clear and connected." : tab === "invoices" ? "Your invoices, in one place." : "Every plan. Every month. One place."}</h1><p>{tab === "arrivals" ? "Keep FMG informed about new jewellery and share your photo album." : tab === "account" ? "Follow your balance, payments and account transactions in one secure place." : tab === "invoices" ? "Find all your invoices and see which ones have been added to your account." : "Choose a month, then open Part 1 or Part 2 for the exact content period you need."}</p></div>
           <ClientBrandMark key={`hero-${state.client.id}-${state.client.portalLogoUpdatedAt}`} client={state.client} title={title} className={styles.welcomeMark} />
         </section>
 
-        {tab === "arrivals" && state.client.id===ELEVE_CLIENT_ID ? <ProductArrivals client userId={userId} owner={rights.owner}/> : tab === "invoices" ? <>
+        {rights.invoices && (tab === "invoices" || tab === "account") && <PortalAccountBalances financials={state.financials} onViewAccount={tab === "invoices" ? () => setTab("account") : undefined} />}
+
+        {tab === "account" && rights.invoices ? <>
+          <section className={styles.planToolbar}><div><span>ACCOUNT HISTORY</span><h2>{state.financials?.year ?? year} account statement</h2></div><label><span>Year</span><select aria-label="Account statement year" value={year} onChange={event => setYear(Number(event.target.value))}>{[...new Set([...state.years, year])].sort((a, b) => b - a).map(value => <option key={value}>{value}</option>)}</select></label></section>
+          {loading && <p className={styles.accountUpdating} role="status"><RefreshCw size={14} className={styles.refreshSpin} /> Updating account statement…</p>}
+          {state.financials ? <PortalAccountStatement financials={state.financials} /> : <PortalEmpty icon={Wallet} title="Account statement unavailable" body="Refresh your portal to load your account information." />}
+        </> : tab === "arrivals" && state.client.id===ELEVE_CLIENT_ID ? <ProductArrivals client userId={userId} owner={rights.owner}/> : tab === "invoices" && rights.invoices ? <>
           <section className={styles.portalMetrics} style={{gridTemplateColumns:"1fr"}}>
-            <article><span>TOTAL ISSUED</span><strong>{state.invoices.length}</strong><small>Visible invoices in your portal</small></article>
+            <article><span>ALL INVOICES</span><strong>{state.invoices.length}</strong><small>Visible invoices in your portal</small></article>
           </section>
           <section className={styles.portalSection}>
-            <div className={styles.sectionHeading}><div><span>INVOICE CENTER</span><h2>Your invoices</h2><p>Open any invoice to review the scope, amount, and payment terms.</p></div><span className={styles.securePill}><CheckCircle2 size={14} /> Private & secure</span></div>
-            {state.invoices.length ? <div className={styles.invoiceGrid}>{state.invoices.map((invoice) => <article key={invoice.id} className={invoice.remaining > 0 ? styles.invoiceDue : styles.invoicePaid}>
-              <div className={styles.invoiceTop}><span className={styles.invoiceIcon}><ReceiptText size={19} /></span><span className={styles.invoiceStatus}>{invoice.remaining > 0 ? "PAYMENT DUE" : "SETTLED"}</span></div>
-              <strong className={styles.invoiceCode}>{invoice.generatedCode}</strong><span className={styles.invoiceProject}>{invoice.project || "FMG services"}</span>
-              <div className={styles.invoiceAmount}><small>{invoice.remaining > 0 ? "Amount remaining" : "Invoice total"}</small><strong>{money(invoice.remaining > 0 ? invoice.remaining : invoice.total, invoice.currency)}</strong></div>
-              <div className={styles.invoiceFacts}><span><small>Issued</small><strong>{prettyDate(invoice.date)}</strong></span><span><small>Paid / credited</small><strong>{money(invoice.paid + invoice.credited, invoice.currency)}</strong></span></div>
-              <div className={styles.invoiceActions}><a href={`/api/pdf/${invoice.id}`} target="_blank" rel="noopener noreferrer"><span>{invoice.remaining > 0 ? "Open invoice" : "View invoice"}</span><ArrowUpRight size={16} /></a><a href={`/api/pdf/${invoice.id}?download=1`} aria-label={`Download ${invoice.generatedCode}`}><Download size={16} /></a></div>
-            </article>)}</div> : <PortalEmpty icon={ReceiptText} title="No issued invoices yet" body="When FMG issues an invoice for your account, it will appear here automatically." />}
+            <div className={styles.sectionHeading}><div><span>INVOICE CENTER</span><h2>Your invoices</h2><p>All invoices are shown. Only invoices added to your account affect its balance.</p></div><span className={styles.securePill}><CheckCircle2 size={14} /> Private & secure</span></div>
+            <p className={styles.invoiceBalanceNote}>Payments made to your account may not be assigned to a specific invoice. Your account balance above is the overall position.</p>
+            {state.invoices.length ? <div className={styles.invoiceGrid}>{state.invoices.map(invoice => {
+              const posted = invoice.ledgerPosted === true && !invoice.ledgerExcluded;
+              const history = invoice.ledgerExcluded === true;
+              const paymentDue = posted && invoice.remaining > 0;
+              return <article key={invoice.id} className={paymentDue ? styles.invoiceDue : posted ? styles.invoicePaid : styles.invoiceUnposted}>
+                <div className={styles.invoiceTop}><span className={styles.invoiceIcon}><ReceiptText size={19} /></span><span className={styles.invoiceStatus}>{history ? "EXCLUDED FROM ACCOUNT" : !posted ? "NOT ADDED TO ACCOUNT" : paymentDue ? "PAYMENT DUE" : "SETTLED"}</span></div>
+                <strong className={styles.invoiceCode}>{invoice.generatedCode}</strong><span className={styles.invoiceProject}>{invoice.project || "FMG services"}</span>
+                <div className={styles.invoiceAmount}><small>Invoice total</small><strong><bdi>{money(invoice.total, invoice.currency)}</bdi></strong></div>
+                <div className={styles.invoiceFacts}><span><small>Date</small><strong>{prettyDate(invoice.date)}</strong></span><span><small>{posted ? "Paid / credited" : "Account treatment"}</small><strong>{posted ? <bdi>{money(invoice.paid + invoice.credited, invoice.currency)}</bdi> : history ? "Excluded from account balance" : "Not added to account"}</strong></span></div>
+                {posted && <div className={styles.invoiceRemaining}><span>Invoice balance</span><strong><bdi>{money(invoice.remaining, invoice.currency)}</bdi></strong></div>}
+                <div className={styles.invoiceActions}><a href={`/api/pdf/${invoice.id}`} target="_blank" rel="noopener noreferrer"><span>View invoice</span><ArrowUpRight size={16} /></a><a href={`/api/pdf/${invoice.id}?download=1`} aria-label={`Download ${invoice.generatedCode}`}><Download size={16} /></a></div>
+              </article>;
+            })}</div> : <PortalEmpty icon={ReceiptText} title="No invoices yet" body="Invoices created for your account will appear here automatically." />}
           </section>
         </> : <>
           <section className={styles.planToolbar}><div><span>PLAN LIBRARY</span><h2>{year} content plans</h2></div><label><span>Year</span><select value={year} onChange={(event) => { setLoading(true); setYear(Number(event.target.value)); }}>{state.years.map((value) => <option key={value}>{value}</option>)}</select></label></section>

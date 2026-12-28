@@ -201,3 +201,73 @@
 .planning label { display:grid; gap:6px; font-weight:600; }
 .planning form label { flex:1 1 165px; min-width:0; }
 .planning input,.planning select { width:100%; min-width:0; padding:10px; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:8px; }
+
+.portal *, .portal *::before, .portal *::after { box-sizing:border-box; }
+.portalHeader nav button:focus-visible, .portalUser button:focus-visible, .accountOverview button:focus-visible, .accountCurrencyTabs button:focus-visible, .statementScroll:focus-visible, .statementScroll a:focus-visible, .planToolbar select:focus-visible, .refreshError button:focus-visible, .retryButton:focus-visible { outline:2px solid var(--portal-accent); outline-offset:3px; }
+.portalUser>button:disabled { opacity:.6; cursor:wait; }
+.refreshSpin { animation:portalSpin .85s linear infinite; }
+.refreshError { display:flex; justify-content:space-between; align-items:center; gap:14px; margin-bottom:18px; padding:14px 16px; border:1px solid #cb6c644d; border-radius:12px; background:color-mix(in srgb,#cb6c64 8%,var(--surface)); color:var(--ink); font-size:12px; line-height:1.7; }
+.refreshError button, .retryButton { flex-shrink:0; padding:9px 14px; border:1px solid var(--line); border-radius:9px; background:var(--surface); color:var(--ink); font:inherit; font-size:12px; font-weight:700; cursor:pointer; }
+.retryButton { margin-top:15px; }
+.accountOverview { margin:27px 0; }
+.accountOverviewHeading { display:flex; align-items:center; justify-content:space-between; gap:20px; margin-bottom:16px; }
+.accountOverviewHeading>div { min-width:0; }
+.accountOverviewHeading>div>span { color:var(--portal-accent-ink); font-size:9px; font-weight:900; letter-spacing:1.3px; }
+.accountOverviewHeading h2 { margin:6px 0 7px; font-size:24px; letter-spacing:-.7px; }
+.accountOverviewHeading p { max-width:680px; margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
+.accountOverviewHeading button { display:inline-flex; align-items:center; justify-content:center; gap:8px; flex-shrink:0; min-height:42px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); font-size:11px; font-weight:800; cursor:pointer; }
+.accountBalanceGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:14px; }
+.accountBalanceCard { min-width:0; padding:23px; border:1px solid var(--line); border-radius:18px; background:var(--surface); display:flex; flex-direction:column; gap:8px; }
+.accountBalanceCard>div { display:flex; align-items:center; justify-content:space-between; margin-bottom:9px; }
+.accountCurrency { padding:5px 9px; border:1px solid var(--line); border-radius:7px; font-size:10px; font-weight:850; letter-spacing:1px; }
+.accountBalanceIcon { display:grid; place-items:center; width:39px; height:39px; border:1px solid var(--line); border-radius:12px; background:var(--surface-2); }
+.accountBalanceLabel { font-size:12px; font-weight:750; }
+.accountBalanceCard>strong { font-size:clamp(26px,3.1vw,38px); line-height:1.25; letter-spacing:-1.1px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.accountBalanceCard>small { color:var(--muted); font-size:11px; line-height:1.5; }
+.accountAmountDue { border-color:color-mix(in srgb,var(--portal-accent) 50%,var(--line)); background:linear-gradient(120deg,color-mix(in srgb,var(--portal-accent) 10%,var(--surface)),var(--surface)); }
+.accountAmountDue .accountBalanceIcon { background:var(--portal-accent); color:#111; border-color:var(--portal-accent); }
+.accountCredit { border-color:color-mix(in srgb,#319e70 45%,var(--line)); background:linear-gradient(120deg,color-mix(in srgb,#319e70 8%,var(--surface)),var(--surface)); }
+.accountCredit .accountBalanceLabel, .accountCredit .accountBalanceIcon, .accountSettled .accountBalanceIcon { color:#319e70; }
+.accountUpdating { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; }
+.accountStatement { min-width:0; }
+.accountStatement .sectionHeading p { line-height:1.7; }
+.accountCurrencyTabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:19px; }
+.accountCurrencyTabs button { min-height:39px; padding:8px 17px; border:1px solid var(--line); border-radius:9px; background:var(--surface-2); color:var(--muted); font-size:12px; font-weight:800; cursor:pointer; }
+.accountCurrencyTabs .accountCurrencyActive { border-color:var(--portal-accent); background:var(--portal-accent); color:#111; }
+.statementTotals { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--line); border-radius:13px; background:var(--surface-2); overflow:hidden; }
+.statementTotals>div { display:grid; gap:8px; min-width:0; padding:18px; }
+.statementTotals>div+div { border-left:1px solid var(--line); }
+.statementTotals span { color:var(--muted); font-size:10px; font-weight:700; }
+.statementTotals strong { font-size:20px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.statementCaption { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin:18px 0 12px; color:var(--muted); font-size:10px; line-height:1.6; }
+.statementScroll { overflow:auto; max-height:550px; border:1px solid var(--line); border-radius:12px; scrollbar-width:auto; scrollbar-color:var(--muted) var(--surface-2); overscroll-behavior:contain; }
+.statementScroll table { width:100%; min-width:1000px; border-collapse:separate; border-spacing:0; text-align:left; font-size:12px; }
+.statementScroll th { position:sticky; top:0; z-index:1; padding:15px; border-bottom:1px solid var(--line); background:var(--surface-2); color:var(--muted); font-size:10px; font-weight:800; white-space:nowrap; }
+.statementScroll td { padding:16px 15px; border-bottom:1px solid var(--line); vertical-align:middle; line-height:1.6; }
+.statementScroll td+td, .statementScroll th+th { border-left:1px solid var(--line); }
+.statementScroll td:nth-child(2) { min-width:200px; max-width:330px; overflow-wrap:anywhere; }
+.statementScroll td:nth-child(3) { max-width:210px; overflow-wrap:anywhere; }
+.statementScroll td>strong { display:block; font-size:12px; }
+.statementScroll td small { display:block; margin-top:4px; color:var(--muted); font-size:10px; }
+.statementScroll tbody tr:nth-child(even) { background:color-mix(in srgb,var(--surface-2) 40%,var(--surface)); }
+.statementScroll tbody tr:hover { background:color-mix(in srgb,var(--portal-accent) 5%,var(--surface)); }
+.statementScroll .statementOpening { background:var(--surface-2); }
+.statementScroll .statementAmount { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.statementDate { white-space:nowrap; }
+.statementScroll a { display:inline-flex; align-items:center; gap:5px; color:var(--ink); text-decoration:none; white-space:nowrap; font-size:10px; font-weight:800; }
+.statementScroll tfoot th, .statementScroll tfoot td { position:static; background:color-mix(in srgb,var(--portal-accent) 10%,var(--surface)); border-bottom:0; color:var(--ink); font-weight:750; }
+.statementScroll::-webkit-scrollbar { height:12px; width:12px; }
+.statementScroll::-webkit-scrollbar-track { background:var(--surface-2); }
+.statementScroll::-webkit-scrollbar-thumb { background:var(--muted); border:3px solid var(--surface-2); border-radius:8px; }
+.statementNote { margin:16px 0 0; color:var(--muted); font-size:11px; line-height:1.8; }
+.invoiceBalanceNote { margin:-7px 0 20px; padding:12px 15px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); color:var(--muted); font-size:11px; line-height:1.7; }
+.invoiceRemaining { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:15px; font-size:11px; }
+.invoiceRemaining>span { color:var(--muted); }
+.invoiceTop { gap:10px; }
+.invoiceStatus { text-align:center; line-height:1.5; }
+.invoiceCode, .invoiceProject, .invoiceFacts strong { overflow-wrap:anywhere; }
+.invoiceAmount strong { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.invoiceUnposted .invoiceStatus { border:1px solid var(--line); }
+@media(max-width:1250px) { .portalHeader { grid-template-columns:1fr auto; } .portalHeader nav { order:3; grid-column:1/-1; min-height:49px; justify-content:center; border-top:1px solid var(--line); } }
+@media(max-width:760px) { .portalHeader nav { justify-content:flex-start; } .accountOverviewHeading { align-items:flex-start; flex-direction:column; gap:13px; } .accountOverviewHeading h2 { font-size:23px; } .accountOverviewHeading button { width:100%; } .accountBalanceCard { padding:19px; } .statementTotals { grid-template-columns:1fr; } .statementTotals>div { padding:14px 16px; gap:6px; } .statementTotals>div+div { border-left:0; border-top:1px solid var(--line); } .statementTotals strong { font-size:20px; } .statementScroll { max-height:450px; } .refreshError { align-items:stretch; flex-direction:column; } .accountStatement .sectionHeading { align-items:flex-start; flex-direction:column; } }
+@media(prefers-reduced-motion:reduce) { .refreshSpin, .portalLoading span { animation:none; } }

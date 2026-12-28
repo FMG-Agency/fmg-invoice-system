@@ -183,6 +183,8 @@ export type ClientAccountDocument = {
   refunded: number;
   remaining: number;
   inferredPaid: number;
+  ledgerPosted?: boolean;
+  ledgerExcluded?: boolean;
 };
 
 export type ClientAccountCurrencySummary = {
@@ -256,6 +258,29 @@ export type ClientPortalPlanPart = {
   updatedAt: string;
 };
 
+export type ClientPortalFinancialEntry = {
+  key: string;
+  date: string;
+  description: string;
+  category: string;
+  debitCents: number;
+  creditCents: number;
+  balanceCents: number;
+  isOpening: boolean;
+  reference: string;
+  paymentMethod: string;
+  documentId: number | null;
+};
+
+export type ClientPortalFinancialCurrency = {
+  currency: string;
+  openingCents: number;
+  debitCents: number;
+  creditCents: number;
+  balanceCents: number;
+  entries: ClientPortalFinancialEntry[];
+};
+
 export type ClientPortalState = {
   planning?: {
     managers?: {id:number; displayName:string}[];
@@ -270,6 +295,7 @@ export type ClientPortalState = {
   years: number[];
   invoices: ClientAccountDocument[];
   summaries: ClientAccountCurrencySummary[];
+  financials?: { year: number; accounts: ClientPortalFinancialCurrency[] } | null;
   plans: ClientPortalPlanPart[];
 };
 

@@ -104,18 +104,21 @@ function period(entry: ClientLedgerEntry, query: ClientLedgerQuery): 'before' | 
   return entry.date < start ? 'before' : entry.date < end ? 'inside' : 'after';
 }
 
-export async function getClientLedgerState(input: ClientLedgerQuery): Promise<ClientLedgerState> {
+export async function getClientLedgerState(input: ClientLedgerQuery, options: {clientOnly?: boolean} = {}): Promise<ClientLedgerState> {
   const query = clientLedgerQuery.parse(input);
+  if (options.clientOnly && query.clientId === null) throw new ClientLedgerError('Choose a client account.');
+  const scoped = options.clientOnly === true;
+  const scopeArgs = scoped ? [query.clientId] : [];
   await ensureClientLedger();
   const results = await database.batch([
     database.prepare(`SELECT c.id,COALESCE(NULLIF(c.company_name,''),c.name) AS name,c.agency_key AS client_agency,c.lifecycle_status AS client_status,
       c.activity AS client_activity,c.start_date AS client_start,c.payment_schedule AS client_schedule,c.monthly_fee AS client_fee,c.contract_status AS client_contract,c.relationship_stage AS client_stage,
-      p.* FROM clients c LEFT JOIN client_ledger_profiles p ON p.client_id=c.id ORDER BY name COLLATE NOCASE`),
-    database.prepare('SELECT * FROM client_ledger_history'),
-    database.prepare(`SELECT t.*,${transactionVersion('t')} AS ledger_version,COALESCE(u.display_name,u.username,'') AS author FROM client_financial_transactions t LEFT JOIN auth_users u ON u.id=t.created_by`),
-    database.prepare(`SELECT d.*,EXISTS(SELECT 1 FROM client_ledger_invoice_exclusions e WHERE e.document_id=d.id AND e.document_created_at=d.created_at) AS excluded FROM documents d WHERE d.type='invoice'`),
-    database.prepare(`SELECT *,${planVersion} AS ledger_version FROM client_monthly_retainers WHERE year=? ORDER BY client_id,month`).bind(query.year),
-    database.prepare('SELECT * FROM client_ledger_imports ORDER BY imported_at DESC,import_key DESC LIMIT 1'),
+      p.* FROM clients c LEFT JOIN client_ledger_profiles p ON p.client_id=c.id ${scoped ? 'WHERE c.id=?' : ''} ORDER BY name COLLATE NOCASE`).bind(...scopeArgs),
+    database.prepare(`SELECT * FROM client_ledger_history ${scoped ? 'WHERE client_id=?' : ''}`).bind(...scopeArgs),
+    database.prepare(`SELECT t.*,${transactionVersion('t')} AS ledger_version,COALESCE(u.display_name,u.username,'') AS author FROM client_financial_transactions t LEFT JOIN auth_users u ON u.id=t.created_by ${scoped ? 'WHERE t.client_id=?' : ''}`).bind(...scopeArgs),
+    database.prepare(`SELECT d.*,EXISTS(SELECT 1 FROM client_ledger_invoice_exclusions e WHERE e.document_id=d.id AND e.document_created_at=d.created_at) AS excluded FROM documents d WHERE d.type='invoice' ${scoped ? 'AND d.client_id=?' : ''}`).bind(...scopeArgs),
+    database.prepare(`SELECT *,${planVersion} AS ledger_version FROM client_monthly_retainers WHERE year=? ${scoped ? 'AND client_id=?' : ''} ORDER BY client_id,month`).bind(query.year,...scopeArgs),
+    database.prepare(`SELECT * FROM client_ledger_imports ${scoped ? 'WHERE 0' : ''} ORDER BY imported_at DESC,import_key DESC LIMIT 1`),
   ]);
   const [clients, history, transactions, documents, planRows, imports] = results.map(result => result.rows as Row[]);
   const entries: ClientLedgerEntry[] = history.map(row => ({ ...baseEntry(row, 'history'), date: s(row.date), year: n(row.reporting_year), category: s(row.category), description: s(row.description), debitCents: n(row.debit_cents), creditCents: n(row.credit_cents), sourceLabel: s(row.source_file) ? 'Imported workbook' : 'Opening balance', version: s(row.version), editable: true, isOpening: Boolean(row.is_opening), reference: s(row.reference), paymentMethod: s(row.payment_method), sourceSheet: s(row.source_sheet), sourceRow: row.source_row == null ? null : n(row.source_row) }));

@@ -10,11 +10,12 @@ test("portal owners see assigned active clients and schedule one designer task p
   const mocks = {
     "auth-server": "export const getSession=()=>globalThis.viewer; export const requirePermission=()=>null;",
     "client-accounts": "export const ensureClientAccountsDatabase=()=>{}; export const ensureClientTransactionSign=()=>{}; export const getClientAccount=id=>({client:{id},invoices:[],summaries:[]});",
+    "client-portal-finance": "export const getClientPortalFinance=async(clientId,year)=>({financials:{year,accounts:[]},years:[],invoicePosting:new Map()});",
     "notifications": "export const notifyUsers=ids=>globalThis.recipient=ids;",
   };
   await build({ stdin:{contents:"export * from './app/api/client-portal/route';export {database} from './app/lib/database';export {getTasksState} from './app/lib/tasks';export {prepareStandardMonth} from './app/lib/standard-tasks';", resolveDir:process.cwd()}, outfile:fileURLToPath(bundle),bundle:true,platform:"node",format:"esm",packages:"external",
     plugins:[{name:"portal-fixture",setup(api){
-      api.onResolve({filter:/\/(auth-server|client-accounts|notifications)$/},args=>({path:args.path.split("/").pop(),namespace:"mock"}));
+      api.onResolve({filter:/\/(auth-server|client-accounts|client-portal-finance|notifications)$/},args=>({path:args.path.split("/").pop(),namespace:"mock"}));
       api.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:mocks[args.path]}));
     }}]});
   const {database:db,POST,GET,getTasksState,prepareStandardMonth}=await import(bundle.href);

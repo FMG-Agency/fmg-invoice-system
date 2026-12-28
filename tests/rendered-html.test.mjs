@@ -655,7 +655,7 @@ test("ships a private client invoice portal with publishable monthly Canva plans
   assert.match(portalApi, /Client accounts are read-only/);
   assert.match(portalApi, /ON CONFLICT\(client_id, year, month, part\)/);
   assert.match(portalLib, /p\.published = 1/);
-  assert.match(portalLib, /!\["Draft", "Rejected"\]\.includes/);
+  assert.doesNotMatch(portalLib, /!\["Draft", "Rejected"\]\.includes/);
   assert.match(portalLib, /portalLogoAvailable/);
   assert.match(logoApi, /requirePermission\(request, "client_portal"\)/);
   assert.match(logoApi, /session\.clientId !== null && session\.clientId !== numericClientId/);
