@@ -97,13 +97,16 @@ function transferHistoryTable(transfers: TreasuryTransfer[]): Pick<FinanceReport
       { key: "note", label: "ملاحظة / مرجع", width: 1.5 },
       { key: "author", label: "سجّله", width: .9 },
       { key: "createdAt", label: "وقت التسجيل · القاهرة", width: 1.3 },
-      { key: "status", label: "الحالة / تفاصيل الإلغاء", width: 1.8 },
+      { key: "status", label: "الحالة / آخر تعديل", width: 1.8 },
     ],
     rows: transfers.map(transfer => ({
       date: transfer.date, from: transfer.fromMethodName, to: transfer.toMethodName,
       amount: transfer.amountCents / 100, note: [transfer.note, transfer.reference].filter(Boolean).join("\n") || "—",
       author: transfer.author, createdAt: recordedInCairo(transfer.createdAt),
-      status: transfer.cancelledAt ? ["ملغي", transfer.cancellationReason, transfer.cancelledBy, recordedInCairo(transfer.cancelledAt)].filter(Boolean).join(" · ") : "مُسجّل",
+      status: [
+        transfer.cancelledAt ? ["ملغي", transfer.cancellationReason, transfer.cancelledBy, recordedInCairo(transfer.cancelledAt)].filter(Boolean).join(" · ") : "مُسجّل",
+        transfer.updatedAt ? ["آخر تعديل", transfer.updatedBy, recordedInCairo(transfer.updatedAt)].filter(Boolean).join(" · ") : "",
+      ].filter(Boolean).join("\n"),
     })),
   };
 }

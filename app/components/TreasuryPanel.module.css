@@ -147,6 +147,23 @@
 .cancelTransferSummary strong { font-size:22px; }
 .cancelTransferSummary p { margin:5px 0 0; }
 .dialog .cancelTransferConfirm { color:#fff; background:#a8433d; border-color:#a8433d; }
+.transferActions { display:flex; flex-wrap:wrap; gap:6px; min-width:145px; max-width:220px; }
+.workspace .transferActions button { min-height:34px; padding:7px 10px; font-size:11px; white-space:nowrap; }
+.workspace .transferActions .deleteTransferButton { color:#c45d57; border-color:#d461613d; }
+.workspace .transferActions .cancelTransferButton { flex-basis:100%; width:fit-content; color:var(--muted); background:transparent; border-style:dashed; font-size:10px; }
+.transferUpdated { padding-top:7px; margin-top:7px; border-top:1px dashed var(--line); }
+.transferOriginal { display:grid; gap:6px; padding:14px 16px; border:1px solid var(--line); border-radius:11px; background:var(--surface-2); min-width:0; }
+.transferOriginal>span { color:var(--muted); font-size:10px; }
+.transferOriginal>strong { font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
+.transferOriginal>small { color:var(--muted); font-size:10px; line-height:1.8; overflow-wrap:anywhere; }
+.form .transferOriginal>p,.form .transferDeleteNote { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
+.transferConflict { display:grid; gap:9px; padding:14px 16px; border:1px solid #cf9b4259; border-radius:11px; background:#cf9b420d; min-width:0; }
+.transferConflict>strong { font-size:13px; }
+.form .transferConflict>p { margin:0; font-size:12px; line-height:1.8; }
+.transferConflict>button { width:fit-content; max-width:100%; text-align:right; font-size:12px; }
+.transferAvailability>span>small { display:block; font-size:10px; }
+.transferTrashNotice { display:flex; align-items:flex-start; gap:10px; padding:14px 16px; border:1px solid var(--line); border-radius:11px; background:var(--surface-2); font-size:12px; line-height:1.9; }
+.transferTrashNotice>svg { flex:0 0 18px; margin-top:3px; color:var(--muted); }
 @media(max-width:600px) { .ledgerTabs { padding:0 18px 13px; gap:5px; } .workspace .ledgerTabs button { flex:1 1 auto; font-size:11px; padding:8px; } .transferHistoryIntro { margin:0 18px 15px; padding:13px; } .transferFilters { padding:0 18px 14px; grid-template-columns:1fr; } .transferDirection { gap:8px; } .transferPreview { padding:13px; } .transferPreviewGrid { gap:9px; } .transferPreviewGrid>article { padding:11px; } .transferPreviewGrid article>strong { font-size:13px; } .transferForm textarea { font-size:16px; } .transferPreviewHeading { flex-wrap:wrap; } }
 @media(max-width:700px) { .methodHeading { align-items:flex-start; flex-direction:column; gap:12px; } .methodHeading>button { width:100%; } }
 @media(max-width:600px) { .methodSection { padding:17px; border-radius:14px; } .methodHeading h3 { font-size:20px; } .methodGrid { gap:10px; } .methodCard { padding:16px; } .methodClosing { margin:15px 0; } .methodClosing>strong { font-size:26px; } .methodBreakdown dd { font-size:13px; } .openingFields>label { padding:12px; gap:10px; grid-template-columns:minmax(0,1fr) minmax(115px,45%); } .openingFields label strong { font-size:13px; } .openingTotal { padding:14px; } .openingTotal strong { font-size:21px; } }

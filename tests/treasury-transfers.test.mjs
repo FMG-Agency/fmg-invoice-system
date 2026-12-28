@@ -12,6 +12,8 @@ test('internal Treasury transfers preserve financial totals, enforce available f
     export {GET as stateGET} from './app/api/state/route';
     export {GET as ledgerGET} from './app/api/client-ledger/route';
     export {GET as treasuryGET,POST as treasuryPOST} from './app/api/treasury/route';
+    export {GET as trashGET,POST as trashPOST} from './app/api/trash/route';
+    export {purgeExpiredTrash} from './app/lib/trash';
     export {database,closeTestDatabase} from './app/lib/database';`,resolveDir:process.cwd()},outfile:'work/treasury-transfers-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-transfer-services',setup(b){
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
     b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export async function put(){return {url:'fixture'}}export async function del(){}export async function get(){return null}"}));
@@ -31,7 +33,7 @@ test('internal Treasury transfers preserve financial totals, enforce available f
   for(const [,username,,clientId] of users){const response=await app.authenticate(req('/api/auth','',{action:'login',username,password,accountType:clientId===null?'team':'client'}));assert.equal(response.status,200);cookies[username]=response.headers.get('set-cookie').split(';')[0];}
   const financeCookie=cookies['transfer-finance'];
   const read=async(month,cookie=adminCookie)=>{const response=await app.treasuryGET(req('/api/treasury?month='+month,cookie));assert.equal(response.status,200,await response.clone().text());return response.json();};
-  const post=async(body,cookie=adminCookie,headers={})=>{const response=await app.treasuryPOST(req('/api/treasury',cookie,body,headers));return {status:response.status,data:await response.json()};};
+  const post=async(body,cookie=adminCookie,headers={})=>{if(['editTransfer','deleteTransfer'].includes(body.action)&&body.expectedRevision===undefined){const row=await db.prepare('SELECT revision FROM treasury_transfers WHERE id=?').bind(body.id).first();body={...body,expectedRevision:Number(row?.revision??0)};}const response=await app.treasuryPOST(req('/api/treasury',cookie,body,headers));return {status:response.status,data:await response.json()};};
   const mutate=async(month,body,cookie=adminCookie)=>{const state=await read(month);const response=await post({month,version:state.version,...body},cookie);assert.equal(response.status,200,JSON.stringify(response.data));return response.data;};
   const ledger=async()=>{const response=await app.ledgerGET(req('/api/client-ledger?year=2026&currency=EGP&clientId=1',adminCookie));assert.equal(response.status,200);return response.json();};
   const initial=await read('2026-12');await ledger();
@@ -44,6 +46,9 @@ test('internal Treasury transfers preserve financial totals, enforce available f
   const wallet=(state,id)=>state.balances.find(b=>b.methodId===id);
   const totals=state=>({opening:state.openingCents,income:state.incomeCents,expense:state.expenseCents,closing:state.closingCents,entries:state.entries});
   const sources=async()=>({entries:(await db.prepare('SELECT * FROM treasury_entries ORDER BY id').all()).results,transactions:(await db.prepare('SELECT * FROM client_financial_transactions ORDER BY id').all()).results,documents:(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,ledger:await ledger()});
+  const edit=body=>({...body,action:'editTransfer'});
+  const trashFor=async id=>db.prepare("SELECT * FROM trash_items WHERE source_table='treasury_transfers' AND source_id=? ORDER BY id DESC LIMIT 1").bind(id).first();
+  const restore=async(id,cookie=adminCookie,headers={})=>{const response=await app.trashPOST(req('/api/trash',cookie,{action:'restore',id},headers));return {status:response.status,data:await response.json()};};
   let firstTransfer,secondTransfer;
 
   await t.test('both directions change only wallet allocations and keep signed income, expenses and client accounts unchanged',async()=>{
@@ -145,4 +150,107 @@ test('internal Treasury transfers preserve financial totals, enforce available f
     assert.ok([401,403].includes((await post(body,previewCookie)).status));assert.equal((await post(body,'')).status,401);assert.equal((await post(body,financeCookie,{origin:'https://other.test'})).status,403);
     assert.deepEqual(await read('2026-06'),before);assert.equal((await app.treasuryGET(req('/api/treasury?month=2026-06',financeCookie))).status,200);
   });
+
+  await t.test('editing amount, direction, wallet, date and note updates one transfer and leaves all ordinary financial sources unchanged',async()=>{
+    const month='2027-01',bank=initial.methods.find(method=>method.name==='تحويل بنكي');assert.ok(bank);
+    const baseline=await open(month),beforeSources=await sources(),created=transfer(month);let state=await mutate(month,created,financeCookie);
+    const original=state.transfers.find(row=>row.id===created.id);
+    const changes=[
+      [{amountCents:30000},70000,80000,0],
+      [{amountCents:10000},90000,60000,0],
+      [{amountCents:10000,fromMethodId:cash.id,toMethodId:insta.id},110000,40000,0],
+      [{amountCents:15000,fromMethodId:insta.id,toMethodId:bank.id},85000,50000,15000],
+      [{amountCents:15000,fromMethodId:insta.id,toMethodId:bank.id,note:'Updated transfer note',reference:'UPDATED-REF',date:month+'-09'},85000,50000,15000],
+    ];
+    for(const [change,instaBalance,cashBalance,bankBalance] of changes){const revision=state.transfers[0].revision;state=await mutate(month,edit({...created,...change}),financeCookie);assert.equal(state.transfers.length,1);const row=state.transfers[0];assert.equal(row.id,created.id);assert.equal(row.createdAt,original.createdAt);assert.equal(row.author,original.author);assert.equal(row.revision,revision+1);assert.ok(row.updatedAt&&row.updatedBy);assert.equal(wallet(state,insta.id).closingCents,instaBalance);assert.equal(wallet(state,cash.id).closingCents,cashBalance);assert.equal(wallet(state,bank.id).closingCents,bankBalance);assert.deepEqual(totals(state),totals(baseline));assert.deepEqual(await sources(),beforeSources);}
+    assert.equal(state.transfers[0].note,'Updated transfer note');assert.equal(state.transfers[0].reference,'UPDATED-REF');assert.equal(state.transfers[0].date,month+'-09');
+    const staleVersion=state.version,staleRevision=state.transfers[0].revision;state=await mutate(month,edit({...created,amountCents:12000}));assert.equal((await post({...edit({...created,amountCents:14000}),version:staleVersion})).status,409);
+    for(const action of [edit({...created,amountCents:14000}),{action:'deleteTransfer',month,id:created.id}])assert.equal((await post({...action,version:state.version,expectedRevision:staleRevision})).status,409,'A current month version does not authorize a stale transfer revision');assert.deepEqual(await read(month),state);
+  });
+
+  await t.test('edits validate the net replacement, including a spent destination and changes to the effective date',async()=>{
+    const month='2027-02';await open(month,10000,0);const created=transfer(month,5000);await mutate(month,created);await mutate(month,ordinary(month,'expense',4500,cash.id,month+'-12'));
+    let state=await mutate(month,edit({...created,amountCents:6000}));assert.equal(wallet(state,insta.id).closingCents,4000);assert.equal(wallet(state,cash.id).closingCents,1500);
+    for(const action of [edit({...created,amountCents:4000}),{action:'deleteTransfer',id:created.id,month}]){assert.ok([400,409].includes((await post({...action,version:state.version})).status));assert.deepEqual(await read(month),state);}
+    await mutate(month,ordinary(month,'expense',2000,cash.id,month+'-13'));state=await read(month);const negativeWallets=state.balances;assert.equal(wallet(state,cash.id).closingCents,-500);state=await mutate(month,edit({...created,amountCents:6000,note:'Clarified note only'}));assert.deepEqual(state.balances,negativeWallets,'A note-only correction does not require reversing funds already spent');
+    const datedMonth='2027-03';await open(datedMonth,0,10000);await mutate(datedMonth,ordinary(datedMonth,'income',10000,insta.id,datedMonth+'-20'));const dated=transfer(datedMonth,5000,insta.id,cash.id,datedMonth+'-20');await mutate(datedMonth,dated);state=await read(datedMonth);
+    assert.ok([400,409].includes((await post({...edit({...dated,date:datedMonth+'-10'}),version:state.version})).status));assert.deepEqual(await read(datedMonth),state);
+    state=await mutate(datedMonth,edit({...dated,date:datedMonth+'-21'}));assert.equal(state.transfers[0].date,datedMonth+'-21');
+    for(const invalid of [{date:'2027-04-01'},{fromMethodId:cash.id,toMethodId:cash.id},{amountCents:0},{amountCents:-100},{toMethodId:99999}])assert.equal((await post({...edit({...dated,...invalid}),version:state.version})).status,400);
+    for(const action of [edit(dated),{action:'deleteTransfer',id:dated.id,month:datedMonth}]){assert.equal((await app.treasuryPOST(req('/api/treasury',adminCookie,{...action,version:state.version}))).status,400,'Transfer edits/deletes require an explicit entity revision');for(const expectedRevision of [-1,null,'0'])assert.equal((await post({...action,version:state.version,expectedRevision})).status,400);}
+    assert.deepEqual(await read(datedMonth),state);
+  });
+
+  await t.test('concurrent edits and edit/delete conflicts preserve one current result and reject stale writes',async()=>{
+    const month='2027-04';await open(month,50000,10000);const created=transfer(month,5000);let state=await mutate(month,created),version=state.version;
+    const edits=await Promise.all([post({...edit({...created,amountCents:6000}),version}),post({...edit({...created,amountCents:7000}),version})]);assert.deepEqual(edits.map(r=>r.status).sort(),[200,409]);
+    state=await read(month);assert.equal(state.version,version+1);assert.equal(state.transfers.length,1);assert.ok([6000,7000].includes(state.transfers[0].amountCents));assert.equal(wallet(state,insta.id).closingCents,50000-state.transfers[0].amountCents);
+    version=state.version;const results=await Promise.all([post({...edit({...created,amountCents:8000}),version}),post({action:'deleteTransfer',id:created.id,month,version})]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);state=await read(month);assert.equal(state.version,version+1);
+    if(state.transfers.length){assert.equal(state.transfers[0].amountCents,8000);assert.equal(await trashFor(created.id),null);}else{assert.ok(await trashFor(created.id));assert.equal(wallet(state,insta.id).closingCents,50000);}
+    const duplicateMonth='2027-09';await open(duplicateMonth,20000,0);const duplicate=transfer(duplicateMonth,5000);state=await mutate(duplicateMonth,duplicate);const remove={action:'deleteTransfer',id:duplicate.id,month:duplicateMonth,version:state.version,expectedRevision:state.transfers[0].revision};
+    const deletes=await Promise.all([post(remove),post(remove)]);assert.deepEqual(deletes.map(r=>r.status),[200,200]);state=await read(duplicateMonth);assert.equal(state.version,remove.version+1);assert.equal(state.transfers.length,0);const archive=await trashFor(duplicate.id);assert.ok(archive);assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM trash_items WHERE source_table='treasury_transfers' AND source_id=?").bind(duplicate.id).first()).count,1);
+    version=state.version;const restored=await Promise.all([restore(archive.id),restore(archive.id)]);assert.deepEqual(restored.map(r=>r.status).sort(),[200,409]);state=await read(duplicateMonth);assert.equal(state.version,version+1);assert.equal(state.transfers.length,1);assert.equal(wallet(state,insta.id).closingCents,15000);
+  });
+
+  await t.test('deletion archives for seven days, restores exactly once with current funds, and never recreates from stale create/edit requests',async()=>{
+    const month='2027-05';await open(month,10000,5000);const created=transfer(month,3000);let state=await mutate(month,created),version=state.version;const sourceBefore=await sources(),deletedRevision=state.transfers[0].revision,deleteRequest={action:'deleteTransfer',id:created.id,month,version,expectedRevision:deletedRevision};
+    state=await mutate(month,deleteRequest,financeCookie);assert.equal(state.version,version+1);assert.equal(state.transfers.length,0);assert.equal(wallet(state,insta.id).closingCents,10000);assert.equal(wallet(state,cash.id).closingCents,5000);assert.deepEqual(await sources(),sourceBefore);
+    let archived=await trashFor(created.id);assert.ok(archived);assert.equal(JSON.parse(archived.snapshot_json).row.id,created.id);const duration=await db.prepare('SELECT (julianday(expires_at)-julianday(deleted_at))*86400 AS seconds FROM trash_items WHERE id=?').bind(archived.id).first();assert.ok(Math.abs(duration.seconds-604800)<1);assert.equal((await post(deleteRequest)).status,200);assert.deepEqual(await read(month),state);assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM trash_items WHERE source_table='treasury_transfers' AND source_id=?").bind(created.id).first()).count,1);
+    const listing=await app.trashGET(req('/api/trash',adminCookie));assert.equal(listing.status,200);assert.ok((await listing.json()).items.some(item=>item.id===archived.id));
+    for(const action of [created,edit({...created,amountCents:4000})])assert.ok([404,409].includes((await post({...action,version:state.version})).status));assert.deepEqual(await read(month),state);
+    const spending=ordinary(month,'expense',9500,insta.id,month+'-05');await mutate(month,spending);state=await read(month);assert.equal((await restore(archived.id)).status,409);assert.deepEqual(await read(month),state);assert.ok(await trashFor(created.id));
+    await mutate(month,{action:'delete',id:spending.id});state=await read(month);version=state.version;const restored=await restore(archived.id);assert.equal(restored.status,200,JSON.stringify(restored.data));state=await read(month);assert.equal(state.version,version+1);assert.equal(state.transfers.length,1);assert.equal(state.transfers[0].id,created.id);assert.ok(state.transfers[0].revision>deletedRevision);assert.equal(wallet(state,insta.id).closingCents,7000);assert.equal(wallet(state,cash.id).closingCents,8000);assert.equal(await trashFor(created.id),null);assert.equal((await restore(archived.id)).status,409);
+    assert.equal((await post({...deleteRequest,version:state.version})).status,409,'A delete retry from before restore cannot delete the restored revision');
+    assert.equal((await post({...edit({...created,amountCents:3500}),version})).status,409,'Restore invalidates earlier Treasury versions');assert.deepEqual(await read(month),state);
+    state=await mutate(month,edit({...created,amountCents:3500}));assert.equal(state.transfers.length,1);assert.equal(wallet(state,insta.id).closingCents,6500);
+  });
+
+  await t.test('cancelled transfers can be deleted/restored without money movement and expired trash cannot resurrect a transfer',async()=>{
+    const month='2027-06';const baseline=await open(month,10000,5000),cancelled=transfer(month,3000);await mutate(month,cancelled);await mutate(month,{action:'cancelTransfer',id:cancelled.id,reason:'Keep cancellation metadata'});const before=await read(month),audit=before.transfers[0];
+    assert.ok([400,409].includes((await post({...edit({...cancelled,amountCents:4000}),version:before.version})).status));assert.deepEqual(await read(month),before);
+    await mutate(month,{action:'deleteTransfer',id:cancelled.id});const archived=await trashFor(cancelled.id);assert.ok(archived);let state=await read(month);assert.deepEqual(state.balances,baseline.balances);assert.equal((await restore(archived.id)).status,200);state=await read(month);assert.deepEqual(state.balances,baseline.balances);assert.equal(state.transfers[0].cancelledAt,audit.cancelledAt);assert.equal(state.transfers[0].cancelledBy,audit.cancelledBy);assert.equal(state.transfers[0].cancellationReason,audit.cancellationReason);
+    const expired=transfer(month,1000);await mutate(month,expired);await mutate(month,{action:'deleteTransfer',id:expired.id});const expiredArchive=await trashFor(expired.id);assert.ok(expiredArchive);assert.ok((await db.prepare('SELECT COUNT(*) AS count FROM treasury_transfer_audit WHERE transfer_id=?').bind(expired.id).first()).count>0);await db.prepare("UPDATE trash_items SET expires_at=datetime('now','-1 second') WHERE id=?").bind(expiredArchive.id).run();state=await read(month);
+    assert.equal((await restore(expiredArchive.id)).status,409);await app.purgeExpiredTrash();assert.equal(await trashFor(expired.id),null);assert.deepEqual(await read(month),state);assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM treasury_transfer_audit WHERE transfer_id=?').bind(expired.id).first()).count,0);assert.ok((await db.prepare('SELECT deleted_at FROM treasury_transfer_registry WHERE id=?').bind(expired.id).first()).deleted_at,'Only the minimal replay tombstone remains after expiry');
+    for(const action of [expired,edit(expired)])assert.ok([404,409].includes((await post({...action,version:state.version})).status));assert.deepEqual(await read(month),state);
+  });
+
+  await t.test('edit, archive, delete and restoration failures roll back every balance, version and trash side effect',async()=>{
+    const month='2027-07';await open(month,50000,10000);const created=transfer(month,5000);await mutate(month,created);const originalError=console.error;
+    const auditState=async()=>({audit:(await db.prepare('SELECT * FROM treasury_transfer_audit WHERE transfer_id=? ORDER BY id').bind(created.id).all()).results,registry:await db.prepare('SELECT * FROM treasury_transfer_registry WHERE id=?').bind(created.id).first()});
+    const failWith=async(triggerName,sql,operation)=>{const state=await read(month),sourceBefore=await sources(),archiveBefore=await trashFor(created.id),auditBefore=await auditState();await db.prepare(sql).run();let response;try{console.error=()=>{};response=await operation(state);}finally{console.error=originalError;await db.prepare('DROP TRIGGER '+triggerName).run();}assert.ok([409,500].includes(response.status));assert.deepEqual(await read(month),state);assert.deepEqual(await sources(),sourceBefore);assert.deepEqual(await trashFor(created.id),archiveBefore);assert.deepEqual(await auditState(),auditBefore);};
+    await failWith('reject_transfer_edit',"CREATE TRIGGER reject_transfer_edit BEFORE UPDATE ON treasury_transfers BEGIN SELECT RAISE(ABORT,'fixture edit failure'); END",state=>post({...edit({...created,amountCents:6000}),version:state.version}));
+    await failWith('reject_transfer_archive',"CREATE TRIGGER reject_transfer_archive BEFORE INSERT ON trash_items WHEN NEW.source_table='treasury_transfers' BEGIN SELECT RAISE(ABORT,'fixture archive failure'); END",state=>post({action:'deleteTransfer',id:created.id,month,version:state.version}));
+    await failWith('reject_transfer_delete',"CREATE TRIGGER reject_transfer_delete BEFORE DELETE ON treasury_transfers BEGIN SELECT RAISE(ABORT,'fixture delete failure'); END",state=>post({action:'deleteTransfer',id:created.id,month,version:state.version}));
+    await mutate(month,{action:'deleteTransfer',id:created.id});const archived=await trashFor(created.id);await failWith('reject_transfer_restore',"CREATE TRIGGER reject_transfer_restore BEFORE INSERT ON treasury_transfers BEGIN SELECT RAISE(ABORT,'fixture restore failure'); END",()=>restore(archived.id));
+    assert.equal((await restore(archived.id)).status,200);
+  });
+
+  await t.test('edit/delete and financial trash restoration enforce real roles, preview readonly and same-origin requests',async()=>{
+    const month='2027-08';await open(month,50000,10000);const created=transfer(month,5000);let before=await mutate(month,created);const preview=await app.accountView(req('/api/account-view',adminCookie,{userId:2}));assert.equal(preview.status,200);const previewCookie=adminCookie+'; '+preview.headers.get('set-cookie').split(';')[0];
+    for(const action of [edit({...created,amountCents:6000}),{action:'deleteTransfer',id:created.id,month}]){
+      const body={...action,version:before.version};for(const cookie of [cookies['transfer-staff'],cookies['transfer-owner']])assert.equal((await post(body,cookie)).status,403);
+      assert.ok([401,403].includes((await post(body,previewCookie)).status));assert.equal((await post(body,'')).status,401);assert.equal((await post(body,adminCookie,{origin:'https://other.test'})).status,403);
+    }
+    assert.deepEqual(await read(month),before);await mutate(month,{action:'deleteTransfer',id:created.id});const archived=await trashFor(created.id);before=await read(month);
+    for(const cookie of [financeCookie,cookies['transfer-staff'],cookies['transfer-owner']])assert.equal((await restore(archived.id,cookie)).status,403);assert.ok([401,403].includes((await restore(archived.id,previewCookie)).status));assert.equal((await restore(archived.id,'')).status,401);assert.equal((await restore(archived.id,adminCookie,{origin:'https://other.test'})).status,403);
+    assert.deepEqual(await read(month),before);assert.ok(await trashFor(created.id));assert.equal((await restore(archived.id)).status,200);
+  });
+});
+
+test('transfer editing migration preserves historical active and cancelled transfers and initializes revisions idempotently',async t=>{
+  process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
+  await mkdir('work',{recursive:true});
+  await build({stdin:{contents:"export {ensureTreasuryTransfers} from './app/lib/treasury-transfers';export {database,closeTestDatabase} from './app/lib/database';",resolveDir:process.cwd()},outfile:'work/treasury-transfer-migration-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'migration-database-cleanup',setup(b){b.onLoad({filter:/[\\/]app[\\/]lib[\\/]database\.ts$/},async({path})=>({contents:(await readFile(path,'utf8'))+'\nexport function closeTestDatabase(){client?.close();client=null;}\n',loader:'ts'}));}}]});
+  const app=await import('../work/treasury-transfer-migration-test.mjs'),db=app.database;t.after(()=>app.closeTestDatabase());
+  await db.batch([
+    db.prepare('CREATE TABLE treasury_months(month TEXT PRIMARY KEY,opening_cents INTEGER NOT NULL,opening_set INTEGER NOT NULL,version INTEGER NOT NULL)'),db.prepare("INSERT INTO treasury_months VALUES('2026-12',100000,1,8)"),
+    db.prepare('CREATE TABLE treasury_methods(id INTEGER PRIMARY KEY,name TEXT NOT NULL)'),db.prepare("INSERT INTO treasury_methods VALUES(1,'InstaPay'),(2,'نقدي')"),
+    db.prepare("CREATE TABLE treasury_transfers(id TEXT PRIMARY KEY,month TEXT NOT NULL,date TEXT NOT NULL,from_method_id INTEGER NOT NULL,to_method_id INTEGER NOT NULL,amount_cents INTEGER NOT NULL CHECK(amount_cents>0),note TEXT NOT NULL DEFAULT '',reference TEXT NOT NULL DEFAULT '',author TEXT NOT NULL,created_by INTEGER,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,cancelled_at TEXT,cancelled_by TEXT NOT NULL DEFAULT '',cancelled_by_user_id INTEGER,cancellation_reason TEXT NOT NULL DEFAULT '')"),
+    db.prepare("INSERT INTO treasury_transfers(id,month,date,from_method_id,to_method_id,amount_cents,note,reference,author,created_by,created_at) VALUES('old-active','2026-12','2026-12-02',1,2,40000,'Original note','LEGACY-1','Original finance',9,'2026-12-02 12:00:00')"),
+    db.prepare("INSERT INTO treasury_transfers(id,month,date,from_method_id,to_method_id,amount_cents,note,reference,author,created_by,created_at,cancelled_at,cancelled_by,cancelled_by_user_id,cancellation_reason) VALUES('old-cancelled','2026-12','2026-12-03',2,1,12000,'Cancelled note','LEGACY-2','Original finance',9,'2026-12-03 12:00:00','2026-12-04 12:00:00','Original admin',1,'Original reason')"),
+  ]);
+  const before=(await db.prepare('SELECT * FROM treasury_transfers ORDER BY id').all()).results;await app.ensureTreasuryTransfers();const after=(await db.prepare('SELECT * FROM treasury_transfers ORDER BY id').all()).results;
+  for(let index=0;index<before.length;index++){for(const key of Object.keys(before[index]))assert.deepEqual(after[index][key],before[index][key]);assert.equal(after[index].revision,0);assert.equal(after[index].updated_at,'');assert.equal(after[index].updated_by,'');}
+  assert.equal((await db.prepare("SELECT version FROM treasury_months WHERE month='2026-12'").first()).version,8);const registry=(await db.prepare('SELECT * FROM treasury_transfer_registry ORDER BY id').all()).results;assert.equal(registry.length,2);for(const row of registry){assert.equal(row.last_revision,0);assert.equal(row.deleted_at,null);}
+  await app.ensureTreasuryTransfers();assert.deepEqual((await db.prepare('SELECT * FROM treasury_transfers ORDER BY id').all()).results,after);assert.deepEqual((await db.prepare('SELECT * FROM treasury_transfer_registry ORDER BY id').all()).results,registry);
 });

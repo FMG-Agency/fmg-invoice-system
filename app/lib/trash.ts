@@ -4,7 +4,7 @@ import { del } from '@vercel/blob';
 import { reconcileInvoicePaymentStatement } from './invoice-payments';
 import { ensureClientTransactionSign } from './client-accounts';
 
-const kinds: Record<string,string> = {client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
+const kinds: Record<string,string> = {treasury_transfers:'Treasury Transfers',client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
 type Row = Record<string, unknown>;
 type Link = {table:string;column:string;ids:number[];created:Record<string,string>;invoiceLinkKinds?:Record<string,string>};
 type Snapshot = {row:Row;children:Record<string,Row[]>;links:Link[]};
@@ -30,7 +30,7 @@ export async function archiveStatement(table:string,where:string,args:unknown[],
   if(!kinds[table]) throw new Error('Unsupported trash type');
   await ensureTrash();
   const fields=await columns(table);
-  const title=fields.includes('generated_code')?'t.generated_code':fields.includes('title')?'t.title':fields.includes('name')?'t.name':table==='production_work_orders'?"'WO-' || printf('%04d',t.id)":"'Record #' || t.id";
+  const title=table==='treasury_transfers'?"t.date || ' · ' || (SELECT name FROM treasury_methods WHERE id=t.from_method_id) || ' → ' || (SELECT name FROM treasury_methods WHERE id=t.to_method_id) || ' · ' || printf('%.2f',t.amount_cents/100.0) || ' EGP'":fields.includes('generated_code')?'t.generated_code':fields.includes('title')?'t.title':fields.includes('name')?'t.name':table==='production_work_orders'?"'WO-' || printf('%04d',t.id)":"'Record #' || t.id";
   const childParts:string[]=[];
   for(const [child,key] of children[table]||[]) if(await exists(child)) childParts.push(`'${child}',json((SELECT json_group_array(${await rowJson(child,'c')}) FROM ${q(child)} c WHERE c.${q(key)}=t.id))`);
   const linkParts:string[]=[];
@@ -55,6 +55,7 @@ export async function archivePhoto(table:string,id:number,session:Pick<AuthSessi
   return database.prepare(`INSERT INTO trash_items(source_table,source_id,kind,title,snapshot_json,deleted_by) SELECT ?,id,'Photos',name || ' — Photo',json_object('row',json_object('id',id,'photo_key',photo_key),'children',json_object(),'links',json_array()),? FROM ${q(table)} WHERE id=? AND photo_key<>'' AND photo_key=?`).bind(table+':photo',session.displayName||session.username,id,expectedKey);
 }
 export async function trashDelete(table:string,where:string,args:unknown[],session:Pick<AuthSession,'displayName'|'username'>){
+  if(table==='treasury_transfers')throw new Error('Use the guarded Treasury transfer deletion action.');
   return database.batch([await archiveStatement(table,where,args,session),database.prepare(`DELETE FROM ${q(table)} WHERE ${where}`).bind(...args)]);
 }
 async function importExistingTrash(){
@@ -133,10 +134,15 @@ async function invoiceLinkRestore(table:string,snapshot:Snapshot,sourceId:number
   if(documentColumns.includes('production_work_order_id')) after.push(database.prepare('UPDATE documents SET production_work_order_id=? WHERE id=?').bind(orderId,invoiceId));
   return {before,after};
 }
-export async function restoreTrash(id:number){
+export async function restoreTrash(id:number,actor?:Pick<AuthSession,'userId'|'displayName'|'username'>){
   await ensureTrash();
   const item=await database.prepare("SELECT * FROM trash_items WHERE id=? AND expires_at>datetime('now')").bind(id).first<Row>();
   if(!item) throw new Error('This item has expired or is no longer in Trash.');
+  if(item.source_table==='treasury_transfers'){
+    const {restoreTreasuryTransfer}=await import('./treasury-transfers');
+    await restoreTreasuryTransfer(id,actor);
+    return;
+  }
   const photo=String(item.source_table).endsWith(':photo');
   const table=String(item.source_table).replace(':photo','');if(!kinds[table] && !(photo&&table==='production_locations')) throw new Error('Unsupported trash type');
   const snapshot=JSON.parse(String(item.snapshot_json)) as Snapshot;
@@ -205,6 +211,10 @@ export async function purgeExpiredTrash(){
       statements.push(database.prepare("DELETE FROM production_crew_members WHERE id=? AND deleted_at<>''").bind(item.source_id));
     }
     if(item.source_table==='documents' && await exists('deleted_document_history')) statements.push(database.prepare('DELETE FROM deleted_document_history WHERE id=?').bind(item.source_id));
+    if(item.source_table==='treasury_transfers' && await exists('treasury_transfer_audit')) statements.push(database.prepare(`DELETE FROM treasury_transfer_audit WHERE transfer_id=?
+      AND NOT EXISTS(SELECT 1 FROM treasury_transfers WHERE id=?)
+      AND EXISTS(SELECT 1 FROM trash_items WHERE id=? AND source_table='treasury_transfers' AND source_id=? AND expires_at<=datetime('now'))`)
+      .bind(item.source_id,item.source_id,item.id,item.source_id));
     statements.push(database.prepare("DELETE FROM trash_items WHERE id=? AND expires_at<=datetime('now')").bind(item.id));
     await database.batch(statements);
   }

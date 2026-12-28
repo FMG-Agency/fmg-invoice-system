@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { getSession,requirePermission } from '../../lib/auth-server';
 import { database } from '../../lib/database';
 import { ensureTreasury,treasuryState } from '../../lib/treasury';
-import { createTreasuryTransfer,cancelTreasuryTransfer,TreasuryTransferError } from '../../lib/treasury-transfers';
+import { createTreasuryTransfer,cancelTreasuryTransfer,editTreasuryTransfer,deleteTreasuryTransfer,TreasuryTransferError } from '../../lib/treasury-transfers';
 export const dynamic='force-dynamic';
 export const runtime='nodejs';
 const monthSchema=z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
@@ -17,7 +17,9 @@ const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('subcategory'),month:monthSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),name:z.string().trim().min(1).max(80)}),
  z.object({action:z.literal('method'),month:monthSchema,name:z.string().trim().min(1).max(80)}),
  z.object({action:z.literal('transfer'),...base,id:z.string().uuid(),date:dateSchema,fromMethodId:z.number().int().positive(),toMethodId:z.number().int().positive(),amountCents:cents.refine(value=>value>0,'أدخل مبلغ تحويل أكبر من صفر.'),note:z.string().trim().max(500).default(''),reference:z.string().trim().max(200).default('')}),
- z.object({action:z.literal('cancelTransfer'),...base,id:z.string().uuid(),reason:z.string().trim().min(1,'اكتب سبب إلغاء التحويل.').max(500)}),
+ z.object({action:z.literal('cancelTransfer'),...base,id:z.string().uuid(),reason:z.string().trim().min(1,'اكتب سبب إلغاء التحويل.').max(500),expectedRevision:z.number().int().nonnegative().optional()}),
+ z.object({action:z.literal('editTransfer'),...base,id:z.string().uuid(),expectedRevision:z.number().int().nonnegative(),date:dateSchema,fromMethodId:z.number().int().positive(),toMethodId:z.number().int().positive(),amountCents:cents.refine(value=>value>0,'أدخل مبلغ تحويل أكبر من صفر.'),note:z.string().trim().max(500).default(''),reference:z.string().trim().max(200).default('')}),
+ z.object({action:z.literal('deleteTransfer'),...base,id:z.string().uuid(),expectedRevision:z.number().int().nonnegative()}),
 ]);
 function errorResponse(e:unknown) {if(e instanceof z.ZodError)return Response.json({error:e.issues[0].message},{status:400});if(e instanceof TreasuryTransferError)return Response.json({error:e.message},{status:e.status});if(String(e).includes('treasury_changed'))return Response.json({error:'الحركات اتغيرت أثناء التعديل. تم تحديث البيانات؛ راجعها وحاول مرة أخرى.'},{status:409});console.error('Treasury request failed',e);return Response.json({error:'تعذر حفظ حركة الخزنة. حاول مرة أخرى.'},{status:500});}
 async function access(request:Request) {const denied=await requirePermission(request,'finance');if(denied)return denied;const s=await getSession(request);if(!s||s.clientId!==null)return Response.json({error:'Access denied'},{status:403});return null;}
@@ -32,6 +34,8 @@ export async function POST(request:Request) {
   const p=schema.parse(await request.json());await ensureTreasury();
   if(p.action==='transfer')await createTreasuryTransfer(p,session);
   else if(p.action==='cancelTransfer')await cancelTreasuryTransfer(p,session);
+  else if(p.action==='editTransfer')await editTreasuryTransfer(p,session);
+  else if(p.action==='deleteTransfer')await deleteTreasuryTransfer(p,session);
   else if(p.action==='category')await database.prepare('INSERT OR IGNORE INTO treasury_categories(kind,name) VALUES (?,?)').bind(p.kind,p.name).run();
   else if(p.action==='subcategory'){
    if(!await database.prepare('SELECT id FROM treasury_categories WHERE id=? AND kind=?').bind(p.categoryId,p.kind).first())return Response.json({error:'اختر التصنيف الرئيسي الصحيح أولًا.'},{status:400});

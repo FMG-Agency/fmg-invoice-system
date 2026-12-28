@@ -13,17 +13,17 @@ type Draft={id:string;editing:boolean;date:string;kind:TreasuryKind;categoryId:s
 type OpeningDraft={methodId:number|null;name:string;amount:string}[];
 type MethodBalance={methodId:number|null;methodName:string;openingCents:number;incomeCents:number;expenseCents:number;closingCents:number};
 type TransferRecord=NonNullable<TreasuryState['transfers']>[number];
-type TransferDraft={id:string;date:string;fromMethodId:string;toMethodId:string;amount:string;note:string;reference:string};
+type TransferDraft={id:string;editing:boolean;version:number;original:TransferRecord|null;date:string;fromMethodId:string;toMethodId:string;amount:string;note:string;reference:string};
 function cairoTimestamp(value:string) {
  if(!value)return '—';
  const normalized=value.replace(' ','T');
  const date=new Date(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized)?normalized:normalized+'Z');
  return Number.isNaN(date.getTime())?'—':new Intl.DateTimeFormat('ar-EG',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}).format(date);
 }
-function availableAtDate(state:TreasuryState,methodId:number,date:string) {
+function availableAtDate(state:TreasuryState,methodId:number,date:string,excludedTransferId?:string) {
  const opening=state.balances.find(balance=>balance.methodId===methodId)?.openingCents||0;
  const movements=state.entries.filter(entry=>entry.methodId===methodId&&entry.date<=date).reduce((sum,entry)=>sum+(entry.kind==='income'?entry.amountCents:-entry.amountCents),0);
- const transfers=(state.transfers||[]).filter(transfer=>!transfer.cancelledAt&&transfer.date<=date).reduce((sum,transfer)=>sum+(transfer.toMethodId===methodId?transfer.amountCents:0)-(transfer.fromMethodId===methodId?transfer.amountCents:0),0);
+ const transfers=(state.transfers||[]).filter(transfer=>!transfer.cancelledAt&&transfer.id!==excludedTransferId&&transfer.date<=date).reduce((sum,transfer)=>sum+(transfer.toMethodId===methodId?transfer.amountCents:0)-(transfer.fromMethodId===methodId?transfer.amountCents:0),0);
  return opening+movements+transfers;
 }
 const openingLimit=100000000000;
@@ -55,7 +55,7 @@ function OptionField({label,addLabel,value,options,busy,disabled=false,onChange,
   {adding&&<div className={styles.optionEditor} id={id+'-editor'}><label htmlFor={id+'-name'}>الاسم الجديد</label><input id={id+'-name'} autoFocus maxLength={80} disabled={busy} value={name} placeholder="اكتب الاسم هنا…" onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void save();}}}/><div><button type="button" className={styles.primary} disabled={busy||!name.trim()} onClick={()=>void save()}>{busy?'جاري الإضافة…':'إضافة واختيار'}</button><button type="button" disabled={busy} onClick={()=>{setAdding(false);setName('');}}>إلغاء</button></div></div>}
  </div>;
 }
-function TransferHistory({state,transfers,month,busy,showToast,onCancel}:{state:TreasuryState;transfers:TransferRecord[];month:string;busy:boolean;showToast:(text:string)=>void;onCancel:(transfer:TransferRecord)=>void}) {
+function TransferHistory({state,transfers,month,busy,showToast,onCancel,onEdit,onDelete}:{state:TreasuryState;transfers:TransferRecord[];month:string;busy:boolean;showToast:(text:string)=>void;onCancel:(transfer:TransferRecord)=>void;onEdit:(transfer:TransferRecord)=>void;onDelete:(transfer:TransferRecord)=>void}) {
  const[query,setQuery]=useState(''),[status,setStatus]=useState('all');
  const rows=transfers.filter(transfer=>(status==='all'||(status==='active'?!transfer.cancelledAt:Boolean(transfer.cancelledAt)))&&[transfer.fromMethodName,transfer.toMethodName,transfer.note,transfer.reference,transfer.author,transfer.date,transfer.cancellationReason].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((left,right)=>right.date.localeCompare(left.date)||right.createdAt.localeCompare(left.createdAt)||right.id.localeCompare(left.id));
  const active=transfers.filter(transfer=>!transfer.cancelledAt);
@@ -63,19 +63,60 @@ function TransferHistory({state,transfers,month,busy,showToast,onCancel}:{state:
   <div className={styles.transferHistoryIntro}><span><ArrowLeftRight size={18}/></span><div><strong>تحويلات داخل الخزنة</strong><p>تغيّر توزيع الرصيد بين طرق الدفع. إجمالي الخزنة والإيرادات والمصروفات يظل كما هو.</p></div><FinanceExportButton label="تصدير التحويلات" disabled={busy} getReport={()=>treasuryTransfersReport(state,rows,monthTitle(month))} onSuccess={showToast}/></div>
   <div className={styles.transferFilters}><label className={styles.search}><Search size={16}/><input aria-label="بحث في سجل التحويلات" placeholder="بحث بالطريقة، الملاحظة أو المرجع…" value={query} onChange={event=>setQuery(event.target.value)}/></label><select aria-label="حالة التحويل" value={status} onChange={event=>setStatus(event.target.value)}><option value="all">كل التحويلات · {transfers.length}</option><option value="active">المسجلة · {active.length}</option><option value="cancelled">الملغاة · {transfers.length-active.length}</option></select></div>
   <div className={styles.caption}><span><b>{rows.length}</b> تحويل ظاهر · {monthTitle(month)}</span><span>الأحدث أولًا · وقت التسجيل بتوقيت القاهرة</span></div>
-  {rows.length?<div className={`${styles.scroll} ${styles.transferScroll}`} tabIndex={0} role="region" aria-label="سجل التحويلات قابل للتمرير"><table><thead><tr><th>التاريخ</th><th>من / إلى</th><th>المبلغ · EGP</th><th>الملاحظة / المرجع</th><th>سجّله / وقت التسجيل</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{rows.map(transfer=><tr key={transfer.id} className={transfer.cancelledAt?styles.transferCancelledRow:''}><td className={styles.date}>{transfer.date}</td><td><div className={styles.transferRoute}><span><small>من</small><strong>{transfer.fromMethodName}</strong></span><ArrowLeftRight size={15}/><span><small>إلى</small><strong>{transfer.toMethodName}</strong></span></div></td><td className={styles.amount}><strong><bdi>{money(transfer.amountCents)}</bdi></strong></td><td className={styles.transferNote}><strong>{transfer.note||'تحويل داخلي'}</strong>{transfer.reference&&<small>المرجع: <bdi>{transfer.reference}</bdi></small>}</td><td><strong>{transfer.author}</strong><small>{cairoTimestamp(transfer.createdAt)}</small></td><td><span className={transfer.cancelledAt?styles.transferCancelledBadge:styles.transferActiveBadge}>{transfer.cancelledAt?<Ban size={12}/>:<CheckCircle2 size={12}/>}{transfer.cancelledAt?'ملغى':'مسجّل'}</span>{transfer.cancelledAt&&<><small>ألغاه: {transfer.cancelledBy||'—'} · {cairoTimestamp(transfer.cancelledAt)}</small><small className={styles.transferCancellationReason}>{transfer.cancellationReason}</small></>}</td><td>{!transfer.cancelledAt?<button type="button" className={styles.cancelTransferButton} disabled={busy} onClick={()=>onCancel(transfer)} aria-label={`إلغاء تحويل ${money(transfer.amountCents)} من ${transfer.fromMethodName} إلى ${transfer.toMethodName}`}><Ban size={14}/>إلغاء التحويل</button>:<small>محفوظ في السجل</small>}</td></tr>)}</tbody></table></div>:<div className={styles.empty}><ArrowLeftRight size={30}/><h3>{transfers.length?'مفيش تحويلات مطابقة':'لسه مفيش تحويلات في الشهر ده'}</h3><p>{transfers.length?'غيّر البحث أو فلتر الحالة.':'سجّل تحويلًا بين InstaPay والنقدي أو أي طريقتين دفع.'}</p></div>}
+  {rows.length?<div className={`${styles.scroll} ${styles.transferScroll}`} tabIndex={0} role="region" aria-label="سجل التحويلات قابل للتمرير"><table><thead><tr><th>التاريخ</th><th>من / إلى</th><th>المبلغ · EGP</th><th>الملاحظة / المرجع</th><th>سجّله / وقت التسجيل</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{rows.map(transfer=><tr key={transfer.id} className={transfer.cancelledAt?styles.transferCancelledRow:''}><td className={styles.date}>{transfer.date}</td><td><div className={styles.transferRoute}><span><small>من</small><strong>{transfer.fromMethodName}</strong></span><ArrowLeftRight size={15}/><span><small>إلى</small><strong>{transfer.toMethodName}</strong></span></div></td><td className={styles.amount}><strong><bdi>{money(transfer.amountCents)}</bdi></strong></td><td className={styles.transferNote}><strong>{transfer.note||'تحويل داخلي'}</strong>{transfer.reference&&<small>المرجع: <bdi>{transfer.reference}</bdi></small>}</td><td><strong>{transfer.author}</strong><small>{cairoTimestamp(transfer.createdAt)}</small>{transfer.updatedAt&&<small className={styles.transferUpdated}>عُدّل بواسطة {transfer.updatedBy||'—'}<br/>{cairoTimestamp(transfer.updatedAt)}</small>}</td><td><span className={transfer.cancelledAt?styles.transferCancelledBadge:styles.transferActiveBadge}>{transfer.cancelledAt?<Ban size={12}/>:<CheckCircle2 size={12}/>}{transfer.cancelledAt?'ملغى':'مسجّل'}</span>{transfer.cancelledAt&&<><small>ألغاه: {transfer.cancelledBy||'—'} · {cairoTimestamp(transfer.cancelledAt)}</small><small className={styles.transferCancellationReason}>{transfer.cancellationReason}</small></>}</td><td><div className={styles.transferActions}>{!transfer.cancelledAt&&<button type="button" disabled={busy} onClick={()=>onEdit(transfer)} aria-label={`تعديل تحويل ${money(transfer.amountCents)} من ${transfer.fromMethodName} إلى ${transfer.toMethodName}`}><Pencil size={14}/>تعديل</button>}<button type="button" className={styles.deleteTransferButton} disabled={busy} onClick={()=>onDelete(transfer)} aria-label={`حذف تحويل ${money(transfer.amountCents)} من ${transfer.fromMethodName} إلى ${transfer.toMethodName}`}><Trash2 size={14}/>حذف</button>{!transfer.cancelledAt&&<button type="button" className={styles.cancelTransferButton} disabled={busy} onClick={()=>onCancel(transfer)} aria-label={`إلغاء تحويل ${money(transfer.amountCents)} من ${transfer.fromMethodName} إلى ${transfer.toMethodName}`}><Ban size={14}/>إلغاء مع إبقائه</button>}</div></td></tr>)}</tbody></table></div>:<div className={styles.empty}><ArrowLeftRight size={30}/><h3>{transfers.length?'مفيش تحويلات مطابقة':'لسه مفيش تحويلات في الشهر ده'}</h3><p>{transfers.length?'غيّر البحث أو فلتر الحالة.':'سجّل تحويلًا بين InstaPay والنقدي أو أي طريقتين دفع.'}</p></div>}
  </div>;
 }
 export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
  const amountId=useId();
  const[month,setMonth]=useState(today().slice(0,7)),[state,setState]=useState<TreasuryState|null>(null),[loadedRequest,setLoadedRequest]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0);
  const[draft,setDraft]=useState<Draft|null>(null),[opening,setOpening]=useState<OpeningDraft|null>(null);
- const[transferDraft,setTransferDraft]=useState<TransferDraft|null>(null),[cancelTransfer,setCancelTransfer]=useState<{transfer:TransferRecord;reason:string}|null>(null);
+ const[transferDraft,setTransferDraft]=useState<TransferDraft|null>(null),[cancelTransfer,setCancelTransfer]=useState<{transfer:TransferRecord;reason:string;conflict:boolean}|null>(null);
+ const[transferConflict,setTransferConflict]=useState(false),[deleteTransfer,setDeleteTransfer]=useState<{transfer:TransferRecord;version:number;conflict:boolean}|null>(null);
  const[ledgerTab,setLedgerTab]=useState<'entries'|'transfers'>('entries');
  const[query,setQuery]=useState(''),[kind,setKind]=useState('all'),[category,setCategory]=useState('all'),[subcategory,setSubcategory]=useState('all'),[method,setMethod]=useState('all');
  const activeMonth=useRef(month),mutationLock=useRef(false);const loading=loadedRequest!==month+':'+reload;
  useEffect(()=>{const controller=new AbortController();activeMonth.current=month;fetch('/api/treasury?month='+month,{signal:controller.signal,cache:'no-store'}).then(async r=>{const data=await r.json() as TreasuryState & {error?:string};if(!r.ok)throw new Error(data.error||'تعذر تحميل الخزنة');return data;}).then(data=>{if(!controller.signal.aborted){setState(data);setError('');setCategory('all');setSubcategory('all');setKind('all');setMethod('all');setQuery('');}}).catch(e=>{if(!controller.signal.aborted){setError(e.message);setState(null);}}).finally(()=>{if(!controller.signal.aborted)setLoadedRequest(month+':'+reload);});return()=>controller.abort();},[month,reload]);
- async function send(body:Record<string,unknown>) {if(mutationLock.current)return false;mutationLock.current=true;setBusy(true);setError('');const target=month;try{const r=await fetch('/api/treasury',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,month,version:state?.version||0})});const data=await r.json() as TreasuryState & {error?:string};if(!r.ok){if(r.status===409){const fresh=await fetch('/api/treasury?month='+target,{cache:'no-store'});if(fresh.ok&&activeMonth.current===target)setState(await fresh.json() as TreasuryState);}throw new Error(data.error||'تعذر الحفظ');}if(activeMonth.current===target)setState(data);return data;}catch(e){setError(e instanceof Error?e.message:'تعذر الحفظ');return false;}finally{mutationLock.current=false;setBusy(false);}}
+ async function send(body:Record<string,unknown>,expectedVersion?:number) {
+  if(mutationLock.current)return false;
+  mutationLock.current=true;setBusy(true);setError('');const target=month;
+  try{
+   const response=await fetch('/api/treasury',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,month,version:expectedVersion??state?.version??0})});
+   const data=await response.json() as TreasuryState & {error?:string};
+   if(!response.ok){
+    if(response.status===409){
+     if(body.action==='editTransfer')setTransferConflict(true);
+     if(body.action==='cancelTransfer')setCancelTransfer(current=>current?{...current,conflict:true}:current);
+     if(body.action==='deleteTransfer')setDeleteTransfer(current=>current?{...current,conflict:true}:current);
+     try{const fresh=await fetch('/api/treasury?month='+target,{cache:'no-store'});if(fresh.ok&&activeMonth.current===target)setState(await fresh.json() as TreasuryState);}catch{/* Keep the draft and original version if refresh fails. */}
+    }
+    throw new Error(data.error||'تعذر الحفظ');
+   }
+   if(activeMonth.current===target)setState(data);return data;
+  }catch(error){setError(error instanceof Error?error.message:'تعذر الحفظ');return false;}
+  finally{mutationLock.current=false;setBusy(false);}
+ }
+ async function reloadTransferOriginal(mode:'edit'|'delete') {
+  const id=mode==='edit'?transferDraft?.id:deleteTransfer?.transfer.id;
+  if(!id||mutationLock.current)return;
+  mutationLock.current=true;setBusy(true);setError('');const target=month;
+  try{
+   const response=await fetch('/api/treasury?month='+target,{cache:'no-store'});
+   const fresh=await response.json() as TreasuryState & {error?:string};
+   if(!response.ok)throw new Error(fresh.error||'تعذر تحميل التحويل الحالي.');
+   if(activeMonth.current!==target)return;
+   setState(fresh);
+   const original=fresh.transfers?.find(transfer=>transfer.id===id);
+   if(!original)throw new Error('التحويل غير موجود حاليًا. ربما نُقل إلى سلة المحذوفات؛ أغلق النافذة وراجع السجل.');
+   if(mode==='edit'){
+    if(original.cancelledAt)throw new Error('تم إلغاء التحويل، ولم يعد قابلًا للتعديل. يمكنك حذفه من السجل.');
+    setTransferDraft(current=>current?.id===id?{...current,original,version:fresh.version}:current);setTransferConflict(false);
+    showToast('تم تحميل النسخة الحالية. تعديلاتك المكتوبة محفوظة؛ راجعها قبل الحفظ.');
+   }else{
+    setDeleteTransfer({transfer:original,version:fresh.version,conflict:false});showToast('تم تحميل بيانات التحويل الحالية. راجعها قبل تأكيد الحذف.');
+   }
+  }catch(error){setError(error instanceof Error?error.message:'تعذر تحديث التحويل.');}
+  finally{mutationLock.current=false;setBusy(false);}
+ }
  async function addOption(name:string,optionKind:TreasuryKind|'method',parentId?:number) {
   const data=await send(optionKind==='method'?{action:'method',name}:parentId?{action:'subcategory',kind:optionKind,categoryId:parentId,name}:{action:'category',kind:optionKind,name});
   if(!data)return false;
@@ -97,7 +138,11 @@ export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
   const from=state.methods.find(method=>/insta\s*pay|انستا\s*باي/i.test(method.name))||state.methods[0];
   const to=state.methods.find(method=>method.id!==from?.id&&/نقدي|نقدى|كاش|cash/i.test(method.name))||state.methods.find(method=>method.id!==from?.id);
   if(!from||!to){setError('أضف طريقتين دفع مختلفتين أولًا.');return;}
-  setError('');setTransferDraft({id:crypto.randomUUID(),date:today().startsWith(month)?today():month+'-01',fromMethodId:String(from.id),toMethodId:String(to.id),amount:'',note:'',reference:''});
+  setError('');setTransferConflict(false);setTransferDraft({id:crypto.randomUUID(),editing:false,version:state.version,original:null,date:today().startsWith(month)?today():month+'-01',fromMethodId:String(from.id),toMethodId:String(to.id),amount:'',note:'',reference:''});
+ }
+ function editTransfer(transfer:TransferRecord){
+  if(!state||transfer.cancelledAt)return;
+  setError('');setTransferConflict(false);setTransferDraft({id:transfer.id,editing:true,version:state.version,original:transfer,date:transfer.date,fromMethodId:String(transfer.fromMethodId),toMethodId:String(transfer.toMethodId),amount:(transfer.amountCents/100).toFixed(2),note:transfer.note,reference:transfer.reference});
  }
  function newEntry(k:TreasuryKind){if(!state?.openingSet){editOpening();return;}setError('');setDraft({id:crypto.randomUUID(),editing:false,date:today().startsWith(month)?today():month+'-01',kind:k,categoryId:'',subcategoryId:'',methodId:String(state.methods[0]?.id||''),amount:'',amountSign:1,description:'',party:'',reference:'',clientId:'',workOrderId:'',postToClientAccount:true});}
  function edit(e:TreasuryEntry){setError('');setDraft({id:e.id,editing:true,date:e.date,kind:e.kind,categoryId:String(e.categoryId),subcategoryId:e.subcategoryId?String(e.subcategoryId):'',methodId:String(e.methodId),amount:String(Math.abs(e.amountCents)/100),amountSign:e.amountCents<0?-1:1,description:e.description,party:e.party,reference:e.reference,clientId:e.clientId?String(e.clientId):'',workOrderId:e.workOrderId?String(e.workOrderId):'',postToClientAccount:Boolean(e.postToClientAccount)});}
@@ -115,12 +160,20 @@ export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
  const transferCents=transferDraft?parseOpeningCents(transferDraft.amount):null;
  const transferFrom=state?.balances.find(balance=>String(balance.methodId)===transferDraft?.fromMethodId);
  const transferTo=state?.balances.find(balance=>String(balance.methodId)===transferDraft?.toMethodId);
- const transferAvailable=state&&transferDraft?availableAtDate(state,Number(transferDraft.fromMethodId),transferDraft.date):0;
+ const transferAvailable=state&&transferDraft?availableAtDate(state,Number(transferDraft.fromMethodId),transferDraft.date,transferDraft.editing?transferDraft.id:undefined):0;
  const transferAmountValid=transferCents!==null&&transferCents>0;
- const transferValid=transferAmountValid&&transferCents<=transferAvailable&&Boolean(transferFrom&&transferTo&&transferFrom.methodId!==transferTo.methodId);
- return <div className={styles.workspace} dir="rtl" data-auto-reload-blocked={draft||opening||transferDraft||cancelTransfer||busy?'true':undefined}>
+ const transferFinancialUnchanged=Boolean(transferDraft?.original&&transferDraft.date===transferDraft.original.date&&Number(transferDraft.fromMethodId)===transferDraft.original.fromMethodId&&Number(transferDraft.toMethodId)===transferDraft.original.toMethodId&&transferCents===transferDraft.original.amountCents);
+ const transferValid=!transferConflict&&transferAmountValid&&(transferFinancialUnchanged||transferCents<=transferAvailable)&&Boolean(transferFrom&&transferTo&&transferFrom.methodId!==transferTo.methodId);
+ const previewMethodIds=new Set([transferFrom?.methodId,transferTo?.methodId,transferDraft?.original?.fromMethodId,transferDraft?.original?.toMethodId]);
+ const transferPreview=(state?.balances||[]).filter(balance=>balance.methodId!==null&&previewMethodIds.has(balance.methodId)).map(balance=>{
+  const original=transferDraft?.original;
+  const undo=original&&!original.cancelledAt?(original.fromMethodId===balance.methodId?original.amountCents:0)-(original.toMethodId===balance.methodId?original.amountCents:0):0;
+  const applied=transferAmountValid&&transferCents!==null?(transferTo?.methodId===balance.methodId?transferCents:0)-(transferFrom?.methodId===balance.methodId?transferCents:0):0;
+  return {balance,delta:undo+applied};
+ });
+ return <div className={styles.workspace} dir="rtl" data-auto-reload-blocked={draft||opening||transferDraft||cancelTransfer||deleteTransfer||busy?'true':undefined}>
   <section className={styles.hero}><div className={styles.identity}><span className={styles.icon}><Wallet size={26}/></span><div><small>FMG FINANCE · EGP</small><h2>الخزنة</h2><p>كل حركة واضحة. وكل رصيد محسوب.</p></div></div><div className={styles.month}><label>الشهر<input type="month" aria-label="شهر الخزنة" min="2000-01" max="2099-12" value={month} disabled={busy} onChange={e=>{if(/^20\d{2}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label><button title="تحديث" aria-label="تحديث الخزنة" disabled={busy||loading} onClick={()=>setReload(n=>n+1)}><RefreshCw size={18}/></button></div></section>
-  {!draft&&opening===null&&!transferDraft&&!cancelTransfer&&feedback}
+  {!draft&&opening===null&&!transferDraft&&!cancelTransfer&&!deleteTransfer&&feedback}
   {loading?<div className={styles.empty} role="status">جاري تحميل حركات الشهر…</div>:!state?<div className={styles.empty}><p>تعذر فتح الخزنة.</p><button onClick={()=>setReload(n=>n+1)}>إعادة المحاولة</button></div>:<>
    <section className={styles.stats}><article><span>رصيد أول الشهر</span><strong>{money(state.openingCents)}<small>EGP</small></strong><button onClick={editOpening}><Pencil size={13}/>{state.openingSet?'تعديل الرصيد':'إدخال الرصيد'}</button></article><article className={state.incomeCents<0?styles.expense:styles.income}><span><ArrowDownLeft size={16}/>إجمالي الإيرادات</span><strong><bdi>{money(state.incomeCents)}</bdi><small>EGP</small></strong><small>{state.entries.filter(e=>e.kind==='income').length} حركة خلال الشهر</small></article><article className={state.expenseCents<0?styles.income:styles.expense}><span><ArrowUpRight size={16}/>إجمالي المصروفات</span><strong><bdi>{money(state.expenseCents)}</bdi><small>EGP</small></strong><small>{state.entries.filter(e=>e.kind==='expense').length} حركة خلال الشهر</small></article><article className={styles.balance}><span>الرصيد الختامي المحسوب</span><strong>{money(state.closingCents)}<small>EGP</small></strong><small>رصيد افتتاحي + إيرادات − مصروفات</small></article></section>
    <section className={styles.methodSection} aria-label="أرصدة الخزنة حسب طريقة الدفع">
@@ -141,41 +194,59 @@ export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
     <div className={styles.caption}><span><b>{rows.length}</b> حركة ظاهرة من {state.entries.length}</span><span>الأقدم أولًا · الرصيد يشمل كل الحركات السابقة، حتى مع الفلترة</span></div>
     <div className={styles.scroll} tabIndex={0} role="region" aria-label="جدول الخزنة قابل للتمرير"><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>التصنيف الرئيسي</th><th>التصنيف الفرعي</th><th>العميل / المستفيد</th><th>طريقة الدفع</th><th>إيراد</th><th>مصروف</th><th>الرصيد بعد الحركة</th><th>إجراءات</th></tr></thead><tbody><tr className={styles.openingRow}><td>—</td><td>{month}-01</td><td colSpan={7}>الرصيد الافتتاحي {state.openingSet?'':'· لم يتم تحديده'}</td><td className={styles.amount}>{money(state.openingCents)}</td><td/></tr>{rows.map(e=><tr key={e.id}><td>{state.entries.findIndex(r=>r.id===e.id)+1}</td><td className={styles.date}>{e.date}</td><td><strong>{e.description}</strong><small>سجّلها: {e.author}</small>{Boolean(e.postToClientAccount)&&<small>{e.amountCents<0?'تسوية دائنة سالبة في حساب العميل':'سداد مسجّل في حساب العميل'}</small>}</td><td><span className={e.kind==='income'?styles.tagIn:styles.tagOut}>{e.categoryName}</span></td><td>{e.subcategoryName||'—'}</td><td>{state.clients.find(c=>c.id===e.clientId)?.name||e.party||'—'}{e.workOrderId&&<small>WO-{String(e.workOrderId).padStart(4,'0')}</small>}</td><td>{e.methodName}{e.reference&&<small>{e.reference}</small>}</td><td className={`${styles.amount} ${e.amountCents<0?styles.expense:styles.income}`}>{e.kind==='income'?<bdi>{money(e.amountCents)}</bdi>:'—'}</td><td className={`${styles.amount} ${e.amountCents<0?styles.income:styles.expense}`}>{e.kind==='expense'?<bdi>{money(e.amountCents)}</bdi>:'—'}</td><td className={styles.amount}><strong>{money(e.balanceCents)}</strong></td><td><div className={styles.rowActions}><button aria-label={'تعديل '+e.description} disabled={busy} onClick={()=>edit(e)}><Pencil size={15}/></button><button aria-label={'حذف '+e.description} disabled={busy} onClick={()=>remove(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody><tfoot><tr><td>—</td><td>{lastDay(month)}</td><td colSpan={5}>الرصيد الختامي للشهر كاملًا</td><td className={state.incomeCents<0?styles.expense:styles.income}><bdi>{money(state.incomeCents)}</bdi></td><td className={state.expenseCents<0?styles.income:styles.expense}><bdi>{money(state.expenseCents)}</bdi></td><td><bdi>{money(state.closingCents)}</bdi></td><td/></tr></tfoot></table></div>
     {!rows.length&&<div className={styles.empty}><Wallet size={30}/><h3>{filtered?'مفيش حركات مطابقة للفلاتر':'شهر جديد، بداية واضحة'}</h3><p>{filtered?'غيّر الفلاتر عشان تشوف باقي الحركات.':'الخزنة فاضية. ابدأ برصيد أول الشهر، وبعدها أضف أول إيراد أو مصروف.'}</p></div>}
-    </>:<TransferHistory key={month} state={state} transfers={state.transfers||[]} month={month} busy={busy} showToast={showToast} onCancel={transfer=>{setError('');setCancelTransfer({transfer,reason:''});}}/>}
+    </>:<TransferHistory key={month} state={state} transfers={state.transfers||[]} month={month} busy={busy} showToast={showToast} onEdit={editTransfer} onDelete={transfer=>{setError('');setDeleteTransfer({transfer,version:state.version,conflict:false});}} onCancel={transfer=>{setError('');setCancelTransfer({transfer,reason:'',conflict:false});}}/>}
    </section><p className={styles.footnote}>الإيراد المرتبط بعميل مع تفعيل الربط بحسابه يُسجّل مرة واحدة: الموجب سداد في Credit، والسالب تسوية دائنة سالبة تخصم من إجمالي السداد. تعديله أو حذفه يحدّث الحساب أيضًا. سداد الحساب لا يُوزّع على فاتورة بعينها تلقائيًا. الرصيد الافتتاحي للخزنة يُحفظ يدويًا لكل شهر.</p>
   </>}
-  {transferDraft&&state&&<Dialog title="تحويل داخلي بين الأرصدة" onClose={()=>{if(!busy){setTransferDraft(null);setError('');}}}>
-   <form className={`${styles.form} ${styles.transferForm}`} onSubmit={async event=>{
+  {transferDraft&&state&&<Dialog title={transferDraft.editing?'تعديل التحويل الداخلي':'تحويل داخلي بين الأرصدة'} onClose={()=>{if(!busy){setTransferDraft(null);setError('');}}}>
+   <form className={styles.form+' '+styles.transferForm} onSubmit={async event=>{
     event.preventDefault();
+    if(transferConflict)return;
     if(!transferValid||transferCents===null){setError('اختر طريقتين مختلفتين ومبلغًا أكبر من صفر لا يتجاوز الرصيد المتاح.');return;}
-    const result=await send({action:'transfer',id:transferDraft.id,date:transferDraft.date,fromMethodId:Number(transferDraft.fromMethodId),toMethodId:Number(transferDraft.toMethodId),amountCents:transferCents,note:transferDraft.note,reference:transferDraft.reference});
-    if(result){setTransferDraft(null);setLedgerTab('transfers');showToast('تم تسجيل التحويل وتحديث توزيع الأرصدة.');}
+    const result=await send({action:transferDraft.editing?'editTransfer':'transfer',id:transferDraft.id,...(transferDraft.original?{expectedRevision:transferDraft.original.revision??0}:{}),date:transferDraft.date,fromMethodId:Number(transferDraft.fromMethodId),toMethodId:Number(transferDraft.toMethodId),amountCents:transferCents,note:transferDraft.note,reference:transferDraft.reference},transferDraft.editing?transferDraft.version:undefined);
+    if(result){setTransferDraft(null);setLedgerTab('transfers');showToast(transferDraft.editing?'تم تعديل التحويل وإعادة حساب توزيع الأرصدة.':'تم تسجيل التحويل وتحديث توزيع الأرصدة.');}
    }}>
     {feedback}
-    <p className={styles.transferIntro}>سجّل انتقال مبلغ بين طرق الدفع في الخزنة. نفس المبلغ يخرج من رصيد ويدخل في الآخر.</p>
+    {transferConflict&&<div className={styles.transferConflict} role="alert"><strong>تغيّرت البيانات منذ فتح التحويل</strong><p>تعديلاتك المكتوبة محفوظة. حمّل النسخة الحالية وراجعها قبل إعادة الحفظ.</p><button type="button" disabled={busy} onClick={()=>void reloadTransferOriginal('edit')}><RefreshCw size={15}/>تحميل النسخة الحالية للمراجعة</button></div>}
+    <p className={styles.transferIntro}>{transferDraft.editing?'التعديل يحدّث نفس التحويل ويعيد حساب الأرصدة مرة واحدة، مع الاحتفاظ باسم من سجّله ووقت التسجيل الأصلي.':'سجّل انتقال مبلغ بين طرق الدفع في الخزنة. نفس المبلغ يخرج من رصيد ويدخل في الآخر.'}</p>
+    {transferDraft.original&&<div className={styles.transferOriginal}><span>النسخة المسجّلة التي تُعدّلها</span><strong><bdi>{money(transferDraft.original.amountCents)}</bdi> EGP · {transferDraft.original.fromMethodName} ← {transferDraft.original.toMethodName}</strong><small><bdi>{transferDraft.original.date}</bdi> · {transferDraft.original.author} · {cairoTimestamp(transferDraft.original.createdAt)}</small>{transferDraft.original.note&&<p>{transferDraft.original.note}</p>}{transferDraft.original.reference&&<small>المرجع: <bdi>{transferDraft.original.reference}</bdi></small>}{transferDraft.original.updatedAt&&<small>آخر تعديل: {transferDraft.original.updatedBy||'—'} · {cairoTimestamp(transferDraft.original.updatedAt)}</small>}</div>}
     <fieldset className={styles.transferFields} disabled={busy}>
      <div className={styles.transferDirection}><label>من رصيد<select aria-label="التحويل من" required value={transferDraft.fromMethodId} onChange={event=>setTransferDraft({...transferDraft,fromMethodId:event.target.value})}>{state.methods.filter(method=>String(method.id)!==transferDraft.toMethodId).map(method=><option key={method.id} value={method.id}>{method.name}</option>)}</select></label><button type="button" className={styles.swapTransfer} aria-label="عكس اتجاه التحويل" title="عكس اتجاه التحويل" onClick={()=>setTransferDraft({...transferDraft,fromMethodId:transferDraft.toMethodId,toMethodId:transferDraft.fromMethodId})}><ArrowLeftRight size={18}/></button><label>إلى رصيد<select aria-label="التحويل إلى" required value={transferDraft.toMethodId} onChange={event=>setTransferDraft({...transferDraft,toMethodId:event.target.value})}>{state.methods.filter(method=>String(method.id)!==transferDraft.fromMethodId).map(method=><option key={method.id} value={method.id}>{method.name}</option>)}</select></label></div>
      <div className={styles.formGrid}><label>تاريخ التحويل<input type="date" required min={month+'-01'} max={lastDay(month)} value={transferDraft.date} onChange={event=>setTransferDraft({...transferDraft,date:event.target.value})}/></label><label>مبلغ التحويل · EGP<input autoFocus type="text" inputMode="decimal" dir="ltr" required maxLength={20} placeholder="0.00" value={transferDraft.amount} aria-invalid={Boolean(transferDraft.amount)&&!transferAmountValid} onChange={event=>setTransferDraft({...transferDraft,amount:event.target.value})}/></label></div>
-     <div className={styles.transferAvailability}><span>المتاح في {transferFrom?.methodName||'رصيد المصدر'} بتاريخ <bdi>{transferDraft.date}</bdi></span><strong><bdi>{money(transferAvailable)}</bdi> <small>EGP</small></strong></div>
-     <p className={styles.hint}>يُحفظ التحويل إذا ظل رصيد المصدر كافيًا للحركات المسجّلة بعد هذا التاريخ أيضًا.</p>
-     {transferAmountValid&&transferCents!==null&&transferCents>transferAvailable&&<p className={styles.transferValidation} role="alert">المبلغ أكبر من الرصيد المتاح بتاريخ التحويل.</p>}
+     {!transferConflict&&<div className={styles.transferAvailability}><span>المتاح في {transferFrom?.methodName||'رصيد المصدر'} بتاريخ <bdi>{transferDraft.date}</bdi>{transferDraft.editing&&<small>بعد استبعاد التحويل الأصلي</small>}</span><strong><bdi>{money(transferAvailable)}</bdi> <small>EGP</small></strong></div>}
+     <p className={styles.hint}>{transferFinancialUnchanged?'تعديل الملاحظة أو المرجع لا يغيّر أي رصيد.':'يُحفظ التحويل إذا ظل رصيد المصدر كافيًا للحركات المسجّلة بعد هذا التاريخ أيضًا.'}</p>
+     {!transferConflict&&!transferFinancialUnchanged&&transferAmountValid&&transferCents!==null&&transferCents>transferAvailable&&<p className={styles.transferValidation} role="alert">المبلغ أكبر من الرصيد المتاح بتاريخ التحويل.</p>}
      <label>ملاحظة <small>اختياري</small><textarea rows={2} maxLength={500} value={transferDraft.note} onChange={event=>setTransferDraft({...transferDraft,note:event.target.value})} placeholder="مثال: سحب مبلغ نقدي من InstaPay"/></label>
      <label>المرجع <small>اختياري</small><input maxLength={200} value={transferDraft.reference} onChange={event=>setTransferDraft({...transferDraft,reference:event.target.value})} placeholder="رقم المرجع أو إيصال التحويل"/></label>
     </fieldset>
-    {transferFrom&&transferTo&&<section className={styles.transferPreview} aria-label="معاينة الأرصدة بعد التحويل" aria-live="polite"><div className={styles.transferPreviewHeading}><span>الأرصدة الشهرية بعد التحويل</span><small>{monthTitle(month)}</small></div><div className={styles.transferPreviewGrid}>{[{balance:transferFrom,direction:-1},{balance:transferTo,direction:1}].map(({balance,direction})=><article key={balance.methodId}><span>{balance.methodName}</span><div><small>قبل</small><bdi>{money(balance.closingCents)}</bdi></div><div className={direction===1?styles.income:styles.expense}><small>{direction===1?'وارد':'صادر'}</small><bdi>{transferAmountValid&&transferCents!==null?(direction===1?'+':'−')+money(transferCents):'—'}</bdi></div><strong><small>بعد</small><bdi>{transferAmountValid&&transferCents!==null?money(balance.closingCents+direction*transferCents):'—'}</bdi></strong></article>)}</div><footer><span>إجمالي الخزنة ثابت</span><strong><bdi>{money(state.closingCents)}</bdi> <small>EGP</small></strong></footer></section>}
-    <footer><button type="button" disabled={busy} onClick={()=>{setTransferDraft(null);setError('');}}>رجوع</button><button className={styles.primary} disabled={busy||!transferValid}><ArrowLeftRight size={16}/>{busy?'جاري التسجيل…':'تسجيل التحويل'}</button></footer>
+    {!transferConflict&&transferFrom&&transferTo&&<section className={styles.transferPreview} aria-label="معاينة الأرصدة بعد التحويل" aria-live="polite"><div className={styles.transferPreviewHeading}><span>{transferDraft.editing?'الأرصدة الشهرية بعد التعديل':'الأرصدة الشهرية بعد التحويل'}</span><small>{monthTitle(month)}</small></div><div className={styles.transferPreviewGrid}>{transferPreview.map(({balance,delta})=><article key={balance.methodId}><span>{balance.methodName}</span><div><small>الحالي</small><bdi>{money(balance.closingCents)}</bdi></div><div className={delta>0?styles.income:delta<0?styles.expense:''}><small>صافي التغيير</small><bdi>{transferAmountValid?(delta>0?'+':delta<0?'−':'')+money(Math.abs(delta)):'—'}</bdi></div><strong><small>بعد</small><bdi>{transferAmountValid?money(balance.closingCents+delta):'—'}</bdi></strong></article>)}</div><footer><span>إجمالي الخزنة ثابت</span><strong><bdi>{money(state.closingCents)}</bdi> <small>EGP</small></strong></footer></section>}
+    <footer><button type="button" disabled={busy} onClick={()=>{setTransferDraft(null);setError('');}}>رجوع</button><button className={styles.primary} disabled={busy||!transferValid}>{transferDraft.editing?<Pencil size={16}/>:<ArrowLeftRight size={16}/>}{busy?'جاري الحفظ…':transferDraft.editing?'حفظ التعديل':'تسجيل التحويل'}</button></footer>
+   </form>
+  </Dialog>}
+  {deleteTransfer&&state&&<Dialog title="حذف التحويل الداخلي" onClose={()=>{if(!busy){setDeleteTransfer(null);setError('');}}}>
+   <form className={styles.form+' '+styles.transferForm} onSubmit={async event=>{
+    event.preventDefault();if(deleteTransfer.conflict)return;
+    if(await send({action:'deleteTransfer',id:deleteTransfer.transfer.id,expectedRevision:deleteTransfer.transfer.revision??0},deleteTransfer.version)){setDeleteTransfer(null);showToast('نُقل التحويل إلى سلة المحذوفات وتم تحديث الأرصدة. يمكنك استرجاعه خلال 7 أيام.');}
+   }}>
+    {feedback}
+    {deleteTransfer.conflict&&<div className={styles.transferConflict} role="alert"><strong>تغيّرت بيانات التحويل</strong><p>حمّل النسخة الحالية وراجع المبلغ والاتجاه قبل الحذف.</p><button type="button" disabled={busy} onClick={()=>void reloadTransferOriginal('delete')}><RefreshCw size={15}/>تحميل النسخة الحالية للمراجعة</button></div>}
+    <div className={styles.cancelTransferSummary}><span><Trash2 size={21}/></span><div><strong><bdi>{money(deleteTransfer.transfer.amountCents)}</bdi> EGP</strong><p>من {deleteTransfer.transfer.fromMethodName} إلى {deleteTransfer.transfer.toMethodName} · <bdi>{deleteTransfer.transfer.date}</bdi></p></div></div>
+    {deleteTransfer.transfer.note&&<p className={styles.transferDeleteNote}>{deleteTransfer.transfer.note}</p>}
+    <p>{deleteTransfer.transfer.cancelledAt?'هذا التحويل ملغى بالفعل؛ حذفه لا يغيّر الأرصدة.':'سيُزال التحويل من السجل ويُعكس أثره على رصيدي المصدر والوجهة. إجمالي الخزنة لن يتغيّر.'}</p>
+    <div className={styles.transferTrashNotice}><Trash2 size={18}/><span>يمكن استرجاع التحويل من <strong>سلة المحذوفات</strong> خلال <strong>7 أيام</strong>، ثم يُحذف نهائيًا تلقائيًا.</span></div>
+    <footer><button type="button" disabled={busy} onClick={()=>{setDeleteTransfer(null);setError('');}}>رجوع</button><button className={styles.cancelTransferConfirm} disabled={busy||deleteTransfer.conflict}><Trash2 size={15}/>{busy?'جاري الحذف…':'نقل إلى سلة المحذوفات'}</button></footer>
    </form>
   </Dialog>}
   {cancelTransfer&&state&&<Dialog title="إلغاء التحويل الداخلي" onClose={()=>{if(!busy){setCancelTransfer(null);setError('');}}}>
    <form className={`${styles.form} ${styles.transferForm}`} onSubmit={async event=>{
-    event.preventDefault();if(!cancelTransfer.reason.trim()){setError('اكتب سبب إلغاء التحويل.');return;}
-    if(await send({action:'cancelTransfer',id:cancelTransfer.transfer.id,reason:cancelTransfer.reason})){setCancelTransfer(null);showToast('تم إلغاء التحويل وعكس أثره على الأرصدة مع الاحتفاظ به في السجل.');}
+    event.preventDefault();if(cancelTransfer.conflict)return;if(!cancelTransfer.reason.trim()){setError('اكتب سبب إلغاء التحويل.');return;}
+    if(await send({action:'cancelTransfer',id:cancelTransfer.transfer.id,expectedRevision:cancelTransfer.transfer.revision??0,reason:cancelTransfer.reason})){setCancelTransfer(null);showToast('تم إلغاء التحويل وعكس أثره على الأرصدة مع الاحتفاظ به في السجل.');}
    }}>
     {feedback}
+    {cancelTransfer.conflict&&<div className={styles.transferConflict} role="alert"><strong>تغيّر التحويل منذ فتح النافذة</strong><p>أغلق النافذة وافتح إلغاء التحويل من السجل مرة أخرى لمراجعة بياناته الحالية.</p></div>}
     <div className={styles.cancelTransferSummary}><span><Ban size={21}/></span><div><strong><bdi>{money(cancelTransfer.transfer.amountCents)}</bdi> EGP</strong><p>من {cancelTransfer.transfer.fromMethodName} إلى {cancelTransfer.transfer.toMethodName} · <bdi>{cancelTransfer.transfer.date}</bdi></p></div></div>
     <p>إلغاء التحويل يعيد المبلغ إلى رصيد المصدر، ويحتفظ بالتحويل وسبب الإلغاء في السجل.</p>
     <label>سبب الإلغاء<textarea autoFocus required rows={3} maxLength={500} disabled={busy} value={cancelTransfer.reason} onChange={event=>setCancelTransfer({...cancelTransfer,reason:event.target.value})} placeholder="مثال: تم اختيار طريقة دفع غير صحيحة"/></label>
-    <footer><button type="button" disabled={busy} onClick={()=>{setCancelTransfer(null);setError('');}}>رجوع</button><button className={styles.cancelTransferConfirm} disabled={busy||!cancelTransfer.reason.trim()}><Ban size={15}/>{busy?'جاري الإلغاء…':'تأكيد إلغاء التحويل'}</button></footer>
+    <footer><button type="button" disabled={busy} onClick={()=>{setCancelTransfer(null);setError('');}}>رجوع</button><button className={styles.cancelTransferConfirm} disabled={busy||cancelTransfer.conflict||!cancelTransfer.reason.trim()}><Ban size={15}/>{busy?'جاري الإلغاء…':'تأكيد إلغاء التحويل'}</button></footer>
    </form>
   </Dialog>}
   {opening!==null&&state&&<Dialog title="رصيد أول الشهر حسب طريقة الدفع" onClose={()=>{if(!busy){setOpening(null);setError('');}}}>

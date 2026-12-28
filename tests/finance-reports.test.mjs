@@ -150,4 +150,12 @@ test('internal transfer exports reconcile wallet balances without adding cashboo
  const filtered=treasuryTransfersReport(state,[transfers[1]],'December 2026');
  assert.equal(filtered.rows.length,1);assert.equal(filtered.summary[1].value,0,'cancelled amounts never counted as active');
  assert.equal(JSON.stringify(state),before,'report mapping is read only');
+ const edited={...transfers[0],amountCents:12345,note:'المبلغ بعد التعديل',updatedBy:'Finance editor',updatedAt:'2026-12-06 12:15:00'};
+ const editedHistory=treasuryTransfersReport({...state,transfers:[edited]},[edited],'December 2026');
+ assert.equal(editedHistory.rows.length,1,'edited transfer replaces the original row');
+ assert.equal(editedHistory.rows[0].amount,123.45);assert.equal(editedHistory.summary[1].value,123.45);
+ assert.match(editedHistory.rows[0].status,/آخر تعديل.*Finance editor.*06\/12\/2026, 14:15/);
+ assert.equal(editedHistory.rows[0].createdAt,history.rows[0].createdAt,'original creation timestamp is preserved');
+ const deletedHistory=treasuryTransfersReport({...state,transfers:[]},[],'December 2026');
+ assert.equal(deletedHistory.rows.length,0);assert.equal(deletedHistory.summary[1].value,0);
 });
