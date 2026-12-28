@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,readFile} from 'node:fs/promises';
 test('Treasury isolates months, validates money and links, and recalculates chronological balances atomically',async()=>{
  process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
  await mkdir('work',{recursive:true});
@@ -188,4 +188,103 @@ test('Treasury isolates months, validates money and links, and recalculates chro
  assert.deepEqual(concurrentExpense.map(r=>r.status).sort(),[200,409]);expenseState=(await get(expenseMonth)).data;assert.equal(expenseState.closingCents,100000);
  await saveExpense({action:'delete',id:returnedExpense.id});assert.equal(expenseState.closingCents,95000);assert.equal(expenseState.expenseCents,10000);
  await saveExpense({action:'delete',id:ordinaryExpense.id});assert.equal(expenseState.closingCents,105000);assert.equal(expenseState.expenseCents,0);
+});
+
+test('Treasury sign edits reach the real client statement exactly once and roll back together',async t=>{
+ process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
+ await mkdir('work',{recursive:true});
+ await build({stdin:{contents:"export {GET as treasuryGet,POST as treasuryPost} from './app/api/treasury/route';export {GET as ledgerGet,POST as ledgerPost} from './app/api/client-ledger/route';export {database,closeTestDatabase} from './app/lib/database';",resolveDir:process.cwd()},outfile:'work/treasury-ledger-sync-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-sync-fixture',setup(b){
+  b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'sync-fixture'}));
+  b.onLoad({filter:/.*/,namespace:'sync-fixture'},()=>({contents:"export async function getSession(){return globalThis.treasurySyncSession}export async function requirePermission(){return globalThis.treasurySyncSession?null:Response.json({},{status:401})}"}));
+  b.onLoad({filter:/[\\/]app[\\/]lib[\\/]database\.ts$/},async args=>({contents:(await readFile(args.path,'utf8'))+'\nexport function closeTestDatabase(){client?.close();client=null;}',loader:'ts'}));
+ }}]});
+ const app=await import('../work/treasury-ledger-sync-test.mjs'),db=app.database;
+ t.after(()=>{app.closeTestDatabase();delete globalThis.treasurySyncSession;});
+ globalThis.treasurySyncSession={userId:1,username:'fixture-admin',displayName:'Fixture Admin',isAdmin:true,permissions:[],clientId:null};
+ await db.batch([
+  db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT)'),
+  db.prepare("INSERT INTO clients VALUES(1,'Sign fixture','Sign fixture'),(2,'Unrelated client','Unrelated client')"),
+  db.prepare('CREATE TABLE auth_users(id INTEGER PRIMARY KEY,username TEXT,display_name TEXT)'),
+  db.prepare("INSERT INTO auth_users VALUES(1,'fixture-admin','Fixture Admin')"),
+  db.prepare('CREATE TABLE documents(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT,client_id INTEGER,currency TEXT,date TEXT,total REAL,status TEXT,generated_code TEXT,created_by_name TEXT,created_at TEXT,updated_at TEXT,category_id INTEGER DEFAULT 1)'),
+  db.prepare('CREATE TABLE production_work_orders(id INTEGER PRIMARY KEY,client_id INTEGER)'),
+ ]);
+ const readTreasury=async(month='2026-12')=>{const response=await app.treasuryGet(new Request('http://fixture.test/api/treasury?month='+month));assert.equal(response.status,200);return response.json();};
+ const readLedger=async(clientId=1)=>{const response=await app.ledgerGet(new Request(`http://fixture.test/api/client-ledger?year=2026&currency=EGP&clientId=${clientId}`));assert.equal(response.status,200);return response.json();};
+ const post=async body=>{const response=await app.treasuryPost(new Request('http://fixture.test/api/treasury',{method:'POST',body:JSON.stringify({month:'2026-12',...body})}));return {status:response.status,data:await response.json()};};
+ let treasury=await readTreasury();await readLedger();
+ const income=treasury.categories.find(c=>c.kind==='income'),expense=treasury.categories.find(c=>c.kind==='expense');
+ const incomeSub=treasury.subcategories.find(c=>c.categoryId===income.id),expenseSub=treasury.subcategories.find(c=>c.categoryId===expense.id);
+ const insta=treasury.methods.find(m=>m.name==='InstaPay'),cash=treasury.methods.find(m=>m.name==='نقدي');assert.ok(insta&&cash);
+ await db.batch([
+  db.prepare("INSERT INTO client_ledger_history(client_id,date,reporting_year,currency,debit_cents,is_opening,source_key) VALUES(1,'2026-01-01',2026,'EGP',50000,1,'sync-opening:1')"),
+  db.prepare("INSERT INTO client_ledger_history(client_id,date,reporting_year,currency,debit_cents,is_opening,source_key) VALUES(2,'2026-01-01',2026,'EGP',75000,1,'sync-opening:2')"),
+  db.prepare("INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,source_key) VALUES(2,'payment',50,'EGP','2026-12-01','sync-unrelated-payment')"),
+ ]);
+ const unrelatedBefore=await db.prepare("SELECT * FROM client_financial_transactions WHERE source_key='sync-unrelated-payment'").first();
+ const save=async body=>{const response=await post({version:treasury.version,...body});assert.equal(response.status,200,JSON.stringify(response.data));treasury=response.data;return treasury;};
+ await save({action:'opening',amountCents:100000,balances:[{methodId:insta.id,amountCents:100000}]});
+ const entry={action:'save',id:crypto.randomUUID(),editing:false,date:'2026-12-28',kind:'income',categoryId:income.id,subcategoryId:incomeSub.id,methodId:insta.id,amountCents:10000,description:'Signed receipt fixture',party:'',reference:'SYNC-1',clientId:1,workOrderId:null,postToClientAccount:true};
+ const receiptRows=async()=>(await db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+entry.id).all()).results;
+ let receiptId;
+ const assertBoth=async(amount,clientId=1,methodId=insta.id)=>{
+  treasury=await readTreasury();
+  assert.equal(treasury.entries.length,1,'Sign changes keep one cashbook movement');
+  assert.equal(treasury.entries[0].id,entry.id);assert.equal(treasury.entries[0].amountCents,amount);
+  assert.equal(treasury.incomeCents,amount);assert.equal(treasury.closingCents,100000+amount);assert.equal(treasury.entries[0].balanceCents,100000+amount);
+  assert.equal(treasury.balances.find(b=>b.methodId===insta.id).closingCents,100000+(methodId===insta.id?amount:0));
+  assert.equal(treasury.balances.find(b=>b.methodId===cash.id).closingCents,methodId===cash.id?amount:0);
+  const stored=await receiptRows();assert.equal(stored.length,1,'One source key always maps to one client movement');
+  receiptId??=stored[0].id;assert.equal(stored[0].id,receiptId,'Sign edits update the original receipt ID');
+  assert.equal(stored[0].amount,Math.abs(amount)/100);assert.equal(stored[0].ledger_sign,1);assert.equal(stored[0].type,amount<0?'refund':'payment');
+  const ledger=await readLedger(clientId),movement=ledger.entries.find(e=>e.source==='transaction'&&e.id===receiptId);
+  assert.ok(movement);assert.equal(ledger.entries.filter(e=>e.source==='transaction'&&e.id===receiptId).length,1);
+  assert.equal(movement.debitCents,0);assert.equal(movement.creditCents,amount);assert.equal(movement.editable,false);
+  assert.equal(movement.sourceLabel,amount<0?'تسوية':'Treasury receipt');
+  const baseline=clientId===1?50000:70000;
+  const account=ledger.accounts.find(a=>a.clientId===clientId);
+  assert.equal(account.creditCents,amount+(clientId===2?5000:0));assert.equal(account.balanceCents,baseline-amount);assert.equal(movement.balanceCents,baseline-amount);
+  const other=await readLedger(clientId===1?2:1);
+  assert.equal(other.entries.some(e=>e.source==='transaction'&&e.id===receiptId),false);
+  assert.equal(other.accounts.find(a=>a.clientId!==clientId).balanceCents,clientId===1?70000:50000);
+  const next=await readTreasury('2027-01');assert.equal(next.previousClosingCents,100000+amount);assert.deepEqual(next.previousBalances,treasury.balances);
+  assert.deepEqual(await db.prepare("SELECT * FROM client_financial_transactions WHERE source_key='sync-unrelated-payment'").first(),unrelatedBefore);
+ };
+ await t.test('positive to negative and back updates both balances and preserves one receipt',async()=>{
+  await save(entry);await assertBoth(10000);
+  await save({...entry,editing:true,amountCents:-10000,postToClientAccount:undefined});await assertBoth(-10000);
+  await save({...entry,editing:true});await assertBoth(10000);
+  await save({...entry,editing:true,amountCents:-25025});await assertBoth(-25025);
+  await save({...entry,editing:true,amountCents:25025});await assertBoth(25025);
+ });
+ await t.test('replay and simultaneous sign edits cannot double count either ledger',async()=>{
+  const version=treasury.version,body={...entry,editing:true,amountCents:-10000,version};
+  const results=await Promise.all([post(body),post(body)]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);await assertBoth(-10000);
+  assert.equal((await post(body)).status,409,'A retried stale save cannot apply twice');await assertBoth(-10000);
+  await save({...body,version:treasury.version});await assertBoth(-10000);
+ });
+ await t.test('an interrupted client update rolls back the sign, month version and both balances',async()=>{
+  const beforeTreasury=await readTreasury(),beforeLedger=await readLedger(),beforeRows=await receiptRows();
+  await db.prepare("CREATE TRIGGER reject_sync_sign BEFORE UPDATE ON client_financial_transactions WHEN NEW.reference='SYNC-FAIL' BEGIN SELECT RAISE(ABORT,'fixture rejected receipt update'); END").run();
+  const originalError=console.error;let response;
+  try{console.error=()=>{};response=await post({...entry,editing:true,amountCents:10000,version:treasury.version,reference:'SYNC-FAIL'});}finally{console.error=originalError;await db.prepare('DROP TRIGGER reject_sync_sign').run();}
+  assert.equal(response.status,500);assert.deepEqual(await readTreasury(),beforeTreasury);assert.deepEqual(await readLedger(),beforeLedger);assert.deepEqual(await receiptRows(),beforeRows);
+  await save({...entry,editing:true});await assertBoth(10000);
+ });
+ await t.test('changing client and payment method moves the same signed receipt and protects it from direct ledger edits',async()=>{
+  await save({...entry,editing:true,amountCents:-12345,clientId:2,methodId:cash.id});await assertBoth(-12345,2,cash.id);
+  const ledger=await readLedger(2),movement=ledger.entries.find(e=>e.source==='transaction'&&e.id===receiptId);
+  const response=await app.ledgerPost(new Request('http://fixture.test/api/client-ledger?year=2026&currency=EGP&clientId=2',{method:'POST',body:JSON.stringify({action:'saveTransaction',id:receiptId,version:movement.version,requestId:crypto.randomUUID(),clientId:2,documentId:null,type:'payment',amountCents:12345,currency:'EGP',date:'2026-12-28',category:'Test',description:'Invalid direct treasury edit'})}));
+  assert.equal(response.status,403);await assertBoth(-12345,2,cash.id);
+  await save({...entry,editing:true});await assertBoth(10000);
+ });
+ await t.test('expense sign changes adjust cash without creating an unrelated client receipt',async()=>{
+  const beforeLedger=await readLedger();
+  const expenseEntry={...entry,id:crypto.randomUUID(),kind:'expense',categoryId:expense.id,subcategoryId:expenseSub.id,amountCents:2000};
+  await save(expenseEntry);assert.equal(treasury.closingCents,108000);assert.deepEqual(await readLedger(),beforeLedger);
+  await save({...expenseEntry,editing:true,amountCents:-2000});assert.equal(treasury.closingCents,112000);assert.deepEqual(await readLedger(),beforeLedger);
+  await save({...expenseEntry,editing:true});assert.equal(treasury.closingCents,108000);assert.deepEqual(await readLedger(),beforeLedger);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+expenseEntry.id).first()).count,0);
+  await save({action:'delete',id:expenseEntry.id});await assertBoth(10000);
+ });
 });
