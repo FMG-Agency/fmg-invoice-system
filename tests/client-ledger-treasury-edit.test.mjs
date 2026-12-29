@@ -101,6 +101,8 @@ test('client statements edit Treasury sources atomically with real finance autho
       assert.equal(ctx.ledger.transactionId,transactionId);
       assert.equal(ctx.ledger.clientId,1);
       assert.equal(ctx.ledger.description,null);
+      assert.equal(ctx.ledger.category,null);
+      assert.equal(ctx.ledger.defaultCategory,'');
       assert.equal(typeof ctx.ledger.descriptionVersion,'string');
     }
     const line = (await ledger()).entries.find(row => row.id === transactionId && row.source === 'transaction');
@@ -127,7 +129,9 @@ test('client statements edit Treasury sources atomically with real finance autho
 
   await t.test('full finance edits and positive/negative flips preserve one receipt and correct balances', async () => {
     let ctx = await success(context(transactionId));
-    await success(post(editBody(ctx,{ date: '2026-12-11', amountCents: -12345, methodId: cash.id, description: 'Refund source description', party: 'Updated payer', reference: 'EDIT-2', workOrderId: 1 },'Client statement custom label'),cookies['edit-finance']));
+    const changed=editBody(ctx,{ date: '2026-12-11', amountCents: -12345, methodId: cash.id, description: 'Refund source description', party: 'Updated payer', reference: 'EDIT-2', workOrderId: 1 },'Client statement custom label');
+    changed.ledgerSource.category='  Client refunds  ';
+    await success(post(changed,cookies['edit-finance']));
     ctx = await success(context(transactionId));
     assert.equal(ctx.entry.amountCents,-12345);
     assert.equal(ctx.entry.date,'2026-12-11');
@@ -135,6 +139,8 @@ test('client statements edit Treasury sources atomically with real finance autho
     assert.equal(ctx.entry.party,'Updated payer');
     assert.equal(ctx.entry.workOrderId,1);
     assert.equal(ctx.ledger.description,'Client statement custom label');
+    assert.equal(ctx.ledger.category,'Client refunds');
+    assert.equal(ctx.ledger.defaultCategory,'تسوية');
     let rows = await receiptRows(primary.entry.id);
     assert.equal(rows.length,1);
     assert.equal(rows[0].id,transactionId);
@@ -148,12 +154,16 @@ test('client statements edit Treasury sources atomically with real finance autho
     assert.equal(line.creditCents,-12345);
     assert.equal(line.debitCents,0);
     assert.equal(line.description,'Client statement custom label');
+    assert.equal(line.category,'Client refunds');assert.equal(line.categoryOverride,true);assert.equal(line.defaultCategory,'تسوية');
+    assert.equal(ctx.entry.categoryId,income.id);assert.equal(ctx.entry.subcategoryId,incomeSub.id);
     assert.equal(account.accounts.find(row => row.clientId === 1).balanceCents,12345);
     state = await treasury();
     assert.equal(state.closingCents,92655);
     assert.equal(state.balances.find(row => row.methodId === insta.id).closingCents,105000);
     assert.equal(state.balances.find(row => row.methodId === cash.id).closingCents,-12345);
-    await success(post(editBody(ctx,{ amountCents: 23456, methodId: insta.id, description: 'Positive receipt again' },null)));
+    const legacyEdit=editBody(ctx,{ amountCents: 23456, methodId: insta.id, description: 'Positive receipt again' },null);
+    delete legacyEdit.ledgerSource.category;
+    await success(post(legacyEdit));
     rows = await receiptRows(primary.entry.id);
     assert.equal(rows.length,1);
     assert.equal(rows[0].id,transactionId);
@@ -161,9 +171,34 @@ test('client statements edit Treasury sources atomically with real finance autho
     account = await ledger(); line = account.entries.find(row => row.key === 'transaction:' + transactionId);
     assert.equal(line.description,'Positive receipt again');
     assert.equal(line.descriptionOverride,false);
+    assert.equal(line.category,'Client refunds','A legacy full-source save omitting classification preserves its display override');
+    assert.equal(line.defaultCategory,'');assert.equal(line.categoryOverride,true);
     assert.equal(line.creditCents,23456);
     assert.equal(account.accounts.find(row => row.clientId === 1).balanceCents,-23456);
     assert.equal((await treasury()).closingCents,128456);
+  });
+
+  await t.test('full-source modal resets classification independently and rejects stale or invalid display edits', async () => {
+    let ctx=await success(context(transactionId));
+    const before=await snapshot();
+    const monetary=(await ledger()).entries.map(({key,debitCents,creditCents,balanceCents})=>({key,debitCents,creditCents,balanceCents}));
+    let payload=editBody(ctx,{},'Treasury name retained while category resets');payload.ledgerSource.category=null;
+    await success(post(payload));
+    let line=(await ledger()).entries.find(row=>row.key==='transaction:'+transactionId);
+    assert.equal(line.category,'');assert.equal(line.categoryOverride,false);assert.equal(line.description,payload.ledgerSource.description);
+    const source=await db.prepare('SELECT kind,category_id,subcategory_id,amount_cents,income_sign FROM treasury_entries WHERE id=?').bind(primary.entry.id).first();
+    assert.deepEqual(source,{kind:'income',category_id:income.id,subcategory_id:incomeSub.id,amount_cents:23456,income_sign:1});
+    ctx=await success(context(transactionId));
+    payload=editBody(ctx,{},null);payload.ledgerSource.category='Campaign receipts';
+    await success(post(payload));
+    line=(await ledger()).entries.find(row=>row.key==='transaction:'+transactionId);
+    assert.equal(line.description,'Positive receipt again');assert.equal(line.descriptionOverride,false);assert.equal(line.category,'Campaign receipts');assert.equal(line.sourceLabel,'Treasury receipt');
+    assert.deepEqual((await ledger()).entries.map(({key,debitCents,creditCents,balanceCents})=>({key,debitCents,creditCents,balanceCents})),monetary);
+    assert.equal((await treasury()).closingCents,128456);
+    assert.deepEqual((await snapshot()).treasury_opening_balances,before.treasury_opening_balances);
+    const fresh=await success(context(transactionId));
+    for(const category of ['', '   ', 'x'.repeat(201)])await unchanged(()=>post({...editBody(fresh),ledgerSource:{...fresh.ledger,category}}),[400]);
+    await unchanged(()=>post({...editBody(ctx,{amountCents:99999}),version:fresh.state.version,ledgerSource:{...ctx.ledger,category:'Stale category'}}),[409]);
   });
 
   await t.test('invalid sources and stale month or label snapshots reject without partial edits', async () => {
@@ -192,13 +227,14 @@ test('client statements edit Treasury sources atomically with real finance autho
 
   await t.test('duplicate simultaneous submits create exactly one financial revision and one projection', async () => {
     const ctx = await success(context(transactionId));
-    const body = editBody(ctx,{},'Winning concurrent save');
+    const body = editBody(ctx,{},'Winning concurrent save');body.ledgerSource.category='Winning concurrent classification';
     const responses = await Promise.all([result(post(body)),result(post(body))]);
     assert.deepEqual(responses.map(row => row.status).sort(),[200,409]);
     const after = await success(context(transactionId));
     assert.equal(after.state.version,ctx.state.version + 1);
     assert.equal(after.entry.amountCents,ctx.entry.amountCents);
     assert.equal(after.ledger.description,'Winning concurrent save');
+    assert.equal(after.ledger.category,'Winning concurrent classification');
     const rows = await receiptRows(primary.entry.id);
     assert.equal(rows.length,1);
     assert.equal(rows[0].id,transactionId);
@@ -213,7 +249,9 @@ test('client statements edit Treasury sources atomically with real finance autho
     await unchanged(() => post(editBody(ctx,{ date: '2027-01-05' })),[400,409]);
     await unchanged(() => post(editBody(ctx,{ date: '2027-01-05', destinationVersion: january.version - 1 })),[409]);
     const sourceVersion = ctx.state.version, targetVersion = january.version;
-    await success(post(editBody(ctx,{ date: '2027-01-05', destinationVersion: targetVersion, amountCents: 30000, methodId: cash.id, clientId: 2, workOrderId: 2, description: 'Reassigned January receipt' },null)));
+    const movedPayload=editBody(ctx,{ date: '2027-01-05', destinationVersion: targetVersion, amountCents: 30000, methodId: cash.id, clientId: 2, workOrderId: 2, description: 'Reassigned January receipt' },null);
+    movedPayload.ledgerSource.category=null;
+    await success(post(movedPayload));
     const december = await treasury(); january = await treasury('2027-01');
     assert.equal(december.version,sourceVersion + 1);
     assert.equal(january.version,targetVersion + 1);
@@ -229,6 +267,7 @@ test('client statements edit Treasury sources atomically with real finance autho
     const moved = (await ledger(2,2027)).entries.find(row => row.key === 'transaction:' + transactionId);
     assert.equal(moved.creditCents,30000); assert.equal(moved.description,'Reassigned January receipt');
     assert.equal(moved.descriptionOverride,false); assert.equal(moved.treasuryMonth,'2027-01');
+    assert.equal(moved.category,'');assert.equal(moved.categoryOverride,false,'Explicitly resetting classification on reassignment prevents old-client labels carrying over');
     await unchanged(() => context(transactionId,1),[400,404,409]);
     await unchanged(() => post(editBody(ctx,{ amountCents: 88888 })),[400,404,409]);
   });
@@ -241,7 +280,7 @@ test('client statements edit Treasury sources atomically with real finance autho
     db.batch = async statements => {
       if (!intercepted && statements.some(statement => /UPDATE treasury_entries SET/i.test(statement.sql))) {
         intercepted = true;
-        await success(ledgerPost({ action: 'saveEntryDescription', source: 'transaction', id: transactionId, clientId: 2, version: current.descriptionVersion, description: 'Concurrent winning label' }));
+        await success(ledgerPost({ action: 'saveEntryDescription', source: 'transaction', id: transactionId, clientId: 2, version: current.descriptionVersion, description: 'Concurrent winning label',category:'Concurrent winning category' }));
         expected = await snapshot();
       }
       return originalBatch.call(db,statements);
@@ -284,5 +323,20 @@ test('client statements edit Treasury sources atomically with real finance autho
     await unchanged(() => post(editBody(deletedContext)),[400,404,409]);
     assert.deepEqual(await receiptRows(unrelated.entry.id),unrelatedBefore.receipt);
     assert.deepEqual(await db.prepare('SELECT * FROM treasury_entries WHERE id=?').bind(unrelated.entry.id).first(),unrelatedBefore.entry);
+  });
+
+  await t.test('legacy full-source edits preserve the chosen display category even when assigning a new client',async()=>{
+    const fixture=await create();let ctx=await success(context(fixture.transaction.id));
+    const classified=editBody(ctx);classified.ledgerSource.category='Selected receipt group';
+    await success(post(classified));ctx=await success(context(fixture.transaction.id));
+    const moved=editBody(ctx,{clientId:2,description:'Explicitly moved receipt'},null);
+    delete moved.ledgerSource.category;
+    await success(post(moved));
+    assert.equal((await ledger()).entries.some(row=>row.key==='transaction:'+fixture.transaction.id),false);
+    const line=(await ledger(2)).entries.find(row=>row.key==='transaction:'+fixture.transaction.id);
+    assert.equal(line.category,'Selected receipt group');assert.equal(line.categoryOverride,true);
+    assert.equal(line.sourceLabel,'Treasury receipt');assert.equal(line.creditCents,10000);
+    assert.equal((await success(context(fixture.transaction.id,2))).entry.categoryId,income.id);
+    assert.equal((await receiptRows(fixture.entry.id)).length,1);
   });
 });

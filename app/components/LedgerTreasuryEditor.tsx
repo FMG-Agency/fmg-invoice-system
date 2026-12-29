@@ -11,7 +11,7 @@ type Draft = {
   date: string; kind: TreasuryKind; categoryId: string; subcategoryId: string; methodId: string;
   amount: string; amountSign: 1 | -1; description: string; party: string; reference: string;
   clientId: string; workOrderId: string; postToClientAccount: boolean;
-  sameDescription: boolean; ledgerDescription: string;
+  sameDescription: boolean; ledgerDescription: string; sameCategory: boolean; ledgerCategory: string;
 };
 
 function draftFromContext(context: EditContext): Draft {
@@ -24,6 +24,7 @@ function draftFromContext(context: EditContext): Draft {
     clientId: entry.clientId ? String(entry.clientId) : "", workOrderId: entry.workOrderId ? String(entry.workOrderId) : "",
     postToClientAccount: Boolean(entry.postToClientAccount), sameDescription: context.ledger.description === null,
     ledgerDescription: context.ledger.description ?? entry.description,
+    sameCategory: context.ledger.category == null, ledgerCategory: context.ledger.category ?? context.ledger.defaultCategory,
   };
 }
 
@@ -105,6 +106,7 @@ export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId,
     if (!draft.categoryId || !draft.subcategoryId || !draft.methodId) { setError("اختر التصنيف الرئيسي والفرعي وطريقة الدفع."); return; }
     if (!draft.description.trim()) { setError("اكتب بيان الحركة في الخزنة."); return; }
     if (!draft.sameDescription && !draft.ledgerDescription.trim()) { setError("اكتب الاسم المخصص لكشف الحساب أو استخدم نفس بيان الخزنة."); return; }
+    if (!draft.sameCategory && !draft.ledgerCategory.trim()) { setError("اكتب التصنيف / المصدر في كشف الحساب، أو استعد التصنيف التلقائي."); return; }
     mutationLock.current = true; setSaving(true); setError("");
     try {
       const destinationMonth = draft.date.slice(0, 7);
@@ -126,7 +128,7 @@ export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId,
           party: draft.party, reference: draft.reference, clientId: Number(draft.clientId) || null,
           workOrderId: Number(draft.workOrderId) || null,
           postToClientAccount: draft.kind === "income" && Boolean(draft.clientId) && draft.postToClientAccount,
-          ledgerSource: { ...context.ledger, description: draft.sameDescription ? null : draft.ledgerDescription },
+          ledgerSource: { ...context.ledger, description: draft.sameDescription ? null : draft.ledgerDescription, category: draft.sameCategory ? null : draft.ledgerCategory },
         }),
       });
       const result = await response.json() as { error?: string };
@@ -184,10 +186,15 @@ export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId,
             {draft.kind === "income" && draft.clientId && <label className={styles.check}><input type="checkbox" checked={draft.postToClientAccount} onChange={event => change({ postToClientAccount: event.target.checked })} /><span>تسجيل الحركة في حساب العميل<small>{draft.amountSign < 0 ? "تظهر كتسوية دائنة بالقيمة السالبة." : "تظهر كسداد في الدائن، مرتبط بنفس حركة الخزنة."}</small></span></label>}
             {(!linked || movedClient) && <p className={styles.notice}><Info size={16} /><span>{movedClient ? "ستنتقل الحركة من حساب العميل الحالي إلى حساب العميل المحدد." : "لن تظهر هذه الحركة في كشف حساب العميل بعد الحفظ، وستظل موجودة في الخزنة."}</span></p>}
           </section>
-          <section className={styles.section} aria-label="اسم الحركة في كشف الحساب">
-            <div className={styles.sectionHeading}><span>03</span><div><h3>الاسم في كشف الحساب</h3><p>يمكن أن يختلف عن بيان الخزنة.</p></div></div>
+          <section className={styles.section} aria-label="بيانات الحركة في كشف الحساب">
+            <div className={styles.sectionHeading}><span>03</span><div><h3>بيانات الحركة في كشف الحساب</h3><p>عدّل الاسم والتصنيف الظاهرين للعميل.</p></div></div>
             <label className={styles.check}><input type="checkbox" checked={draft.sameDescription} onChange={event => change({ sameDescription: event.target.checked })} /><span>استخدام نفس بيان الخزنة في كشف الحساب</span></label>
             {!draft.sameDescription && <label className={styles.customName}>الاسم المخصص لكشف الحساب<textarea required rows={3} maxLength={2000} value={draft.ledgerDescription} onChange={event => change({ ledgerDescription: event.target.value })} /><small>الاسم المخصص السابق محفوظ، ولا يتغير مع تعديل بيان الخزنة.</small></label>}
+            <div className={styles.ledgerCategory}>
+              <label>التصنيف / المصدر في كشف الحساب<input required={!draft.sameCategory} maxLength={200} value={draft.sameCategory ? context.ledger.defaultCategory : draft.ledgerCategory} onChange={event => change({ ledgerCategory: event.target.value, sameCategory: false })} placeholder="مثال: دفعة تصوير أو تسوية حساب" /></label>
+              <div><small>التصنيف التلقائي الحالي: <strong>{context.ledger.defaultCategory || "—"}</strong></small><button type="button" disabled={draft.sameCategory} onClick={() => change({ sameCategory: true })}><RefreshCw size={13} />استعادة التصنيف التلقائي</button></div>
+              <p>{draft.sameCategory ? "التصنيف الظاهر هو الحالي؛ التصنيف النهائي يُحسب تلقائيًا عند الحفظ حسب بيانات الحركة." : "التصنيف مخصص لهذه الحركة في كشف الحساب."} مصدر الحركة يظل الخزنة، وتصنيفات الخزنة أعلاه مستقلة عنه.</p>
+            </div>
           </section>
         </fieldset>
       </>}

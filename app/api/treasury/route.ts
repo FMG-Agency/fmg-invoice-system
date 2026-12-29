@@ -11,7 +11,7 @@ const monthSchema=z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 const dateSchema=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T12:00:00Z');return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===v;},'اختر تاريخًا صحيحًا.');
 const cents=z.number().int().min(-100_000_000_000).max(100_000_000_000);
 const base={month:monthSchema,version:z.number().int().nonnegative()};
-const ledgerSourceSchema=z.object({transactionId:z.number().int().positive(),clientId:z.number().int().positive(),descriptionVersion:z.string().length(64),description:z.string().trim().min(1).max(2000).nullable()});
+const ledgerSourceSchema=z.object({transactionId:z.number().int().positive(),clientId:z.number().int().positive(),descriptionVersion:z.string().length(64),description:z.string().trim().min(1).max(2000).nullable(),category:z.string().trim().min(1).max(200).nullable().optional()});
 const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('opening'),...base,amountCents:cents,balances:z.array(z.object({methodId:z.number().int().positive().nullable(),amountCents:cents})).max(1000).optional()}),
  z.object({action:z.literal('save'),...base,id:z.string().uuid(),editing:z.boolean(),date:dateSchema,kind:z.enum(['income','expense']),categoryId:z.number().int().positive(),subcategoryId:z.number().int().positive('اختر التصنيف الفرعي.').optional(),methodId:z.number().int().positive(),amountCents:cents.refine(v=>v!==0,'أدخل مبلغًا غير صفر.'),description:z.string().trim().min(1).max(500),party:z.string().trim().max(200).default(''),reference:z.string().trim().max(200).default(''),clientId:z.number().int().positive().nullable(),workOrderId:z.number().int().positive().nullable(),postToClientAccount:z.boolean().optional(),destinationVersion:z.number().int().nonnegative().optional(),ledgerSource:ledgerSourceSchema.optional()}),
@@ -110,7 +110,7 @@ export async function POST(request:Request) {
       FROM treasury_entries e JOIN treasury_methods m ON m.id=e.method_id WHERE e.id=? AND e.ledger_linked=1
       ON CONFLICT(source_key) WHERE source_key<>'' DO UPDATE SET client_id=excluded.client_id,type=excluded.type,amount=excluded.amount,ledger_sign=1,transaction_date=excluded.transaction_date,payment_method=excluded.payment_method,reference=excluded.reference,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP`).bind('treasury-payment:'+p.id,session.userId,p.id));
     statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=? AND NOT EXISTS(SELECT 1 FROM treasury_entries WHERE id=? AND ledger_linked=1)').bind('treasury-payment:'+p.id,p.id));
-    if(p.ledgerSource)statements.push(treasuryLedgerDescriptionStatement(p.id,p.ledgerSource.description));
+    if(p.ledgerSource)statements.push(treasuryLedgerDescriptionStatement(p.id,p.ledgerSource.description,p.ledgerSource.category===undefined?(ledgerSource?.category??null):p.ledgerSource.category));
    } else if(p.action==='delete') statements.push(database.prepare('DELETE FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+p.id));
    if(movingMonth)statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(destinationMonth));
    statements.push(database.prepare('UPDATE treasury_months SET version=version+1 WHERE month=?').bind(p.month),database.prepare('DELETE FROM treasury_guard'));

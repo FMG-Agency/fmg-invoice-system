@@ -139,6 +139,8 @@
 .tableScroll table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: right; font-size: 12px; }
 .accountTable { min-width: 1390px; }
 .statementTable { min-width: 1160px; }
+.statementTable td:nth-child(2) { min-width: 150px; max-width: 240px; white-space: normal; }
+.statementTable td:nth-child(2) > strong { overflow-wrap: anywhere; word-break: break-word; }
 .tableScroll th, .tableScroll td { padding: 15px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); }
 .tableScroll th:last-child, .tableScroll td:last-child { border-inline-end: 0; }
 .tableScroll th { font-size: 11px; font-weight: 700; }
@@ -276,6 +278,10 @@
 .workspace .renameEntryButton { padding:6px 9px; gap:5px; font-size:10px; white-space:nowrap; }
 .renameEntryButton svg { color:var(--ink); }
 .descriptionForm { gap:17px; }
+.entryFieldMeta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px 12px; margin-top: -6px; }
+.entryFieldMeta > small { color: var(--muted); font-size: 10px; line-height: 1.7; }
+.entryFieldMeta strong { color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
+.dialog .entryFieldMeta > button { min-height: 30px; padding: 5px 7px; font-size: 10px; background: transparent; border-color: transparent; }
 .descriptionSource { display:flex; align-items:flex-start; gap:12px; padding:16px; border:1px solid color-mix(in srgb,var(--yellow) 28%,var(--line)); border-radius:13px; background:color-mix(in srgb,var(--yellow) 5%,var(--surface)); min-width:0; }
 .descriptionSource>span { display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px; border-radius:11px; background:var(--yellow); color:#171717; }
 .descriptionSource>div { display:grid; gap:5px; min-width:0; }

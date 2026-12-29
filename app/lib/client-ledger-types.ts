@@ -22,6 +22,8 @@ export type ClientLedgerEntry = {
   descriptionVersion?:string;
   descriptionOverride?:boolean;
   defaultDescription?:string;
+  categoryOverride?:boolean;
+  defaultCategory?:string;
   treasuryEntryId?:string;
   treasuryMonth?:string;
 };
@@ -44,5 +46,5 @@ export type ClientLedgerState = {
 export type LedgerTreasuryEditContext = {
   state: TreasuryState;
   entry: TreasuryEntry;
-  ledger: {transactionId:number;clientId:number;descriptionVersion:string;description:string|null};
+  ledger: {transactionId:number;clientId:number;descriptionVersion:string;description:string|null;category:string|null;defaultCategory:string};
 };

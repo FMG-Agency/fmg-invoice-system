@@ -14,6 +14,7 @@ test('ledger descriptions follow document titles and can be customized without c
     export {GET as portalGET} from './app/api/client-portal/route';
     export {POST as treasuryPOST} from './app/api/treasury/route';
     export {clientStatementReport} from './app/lib/finance-reports';
+    export {ensureClientLedgerDescriptions} from './app/lib/client-ledger-description';
     export {database,closeTestDatabase} from './app/lib/database';`,resolveDir:process.cwd()},outfile:'work/client-ledger-description-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
     b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export async function put(){return {url:'fixture'}}export async function del(){}export async function get(){return null}"}));
@@ -24,6 +25,13 @@ test('ledger descriptions follow document titles and can be customized without c
   const req=(url,cookie='',body,headers={})=>new Request('https://fixture.test'+url,{method:body===undefined?'GET':'POST',headers:{cookie,'content-type':'application/json',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
   const password='IsolatedDescriptionFixture123';
   const setup=await app.authenticate(req('/api/auth','',{action:'setup',username:'description-admin',password}));assert.equal(setup.status,201);const adminCookie=setup.headers.get('set-cookie').split(';')[0];
+  // Upgrade a real legacy table in place without losing existing name overrides.
+  await db.prepare(`CREATE TABLE client_ledger_descriptions(source TEXT NOT NULL,source_id INTEGER NOT NULL,source_identity TEXT NOT NULL,client_id INTEGER NOT NULL,source_created_at TEXT NOT NULL,source_key TEXT NOT NULL,description TEXT,version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source,source_id,source_identity,client_id,source_created_at,source_key))`).run();
+  await db.prepare("INSERT INTO client_ledger_descriptions VALUES('invoice',9999,'legacy-source',1,'2026-01-01','LEGACY-MG9999','Existing legacy name',3)").run();
+  await app.ensureClientLedgerDescriptions();
+  assert.deepEqual(await db.prepare('SELECT description,category,version FROM client_ledger_descriptions WHERE source_id=9999').first(),{description:'Existing legacy name',category:null,version:3});
+  await Promise.all([app.ensureClientLedgerDescriptions(),app.ensureClientLedgerDescriptions()]);
+  assert.deepEqual(await db.prepare('SELECT description,category,version FROM client_ledger_descriptions WHERE source_id=9999').first(),{description:'Existing legacy name',category:null,version:3},'Repeated initialization preserves legacy labels and their revisions');
   const initial=await app.stateGET(req('/api/state',adminCookie));assert.equal(initial.status,200,await initial.clone().text());const initialized=await initial.json();
   await db.prepare("INSERT INTO clients(id,name,company_name,owner_name,phone,email,address,notes,lifecycle_status) VALUES(1,'Description brand','Description brand','Owner','','','','','active'),(2,'Other brand','Other brand','Owner','','','','','active')").run();
   const template=await db.prepare('SELECT password_hash,password_salt,password_iterations FROM auth_users WHERE id=1').first();
@@ -81,8 +89,9 @@ test('ledger descriptions follow document titles and can be customized without c
   const beforeReset=find(state,'invoice',10);
   const reset=await post(action(beforeReset,null));assert.equal(reset.status,200);assert.equal(find(reset.data,'invoice',10).description,'Updated source package');assert.equal(find(reset.data,'invoice',10).descriptionOverride,false);
   assert.equal((await post(action(beforeReset,'Resurrecting a reset label'))).status,409,'Reset keeps a revision so stale requests cannot restore a discarded override');
-  const paidLabel=await post(action(find(await ledger(),'invoice',14),'Paid project custom label'));assert.equal(paidLabel.status,200);assert.ok(paidLabel.data.entries.filter(e=>e.documentId===14).every(e=>e.description.includes('Paid project custom label')),'The inferred settlement uses the resolved invoice label too');
+  const paidLabel=await post({...action(find(await ledger(),'invoice',14),'Paid project custom label'),category:'Paid project category'});assert.equal(paidLabel.status,200);assert.ok(paidLabel.data.entries.filter(e=>e.documentId===14).every(e=>e.description.includes('Paid project custom label')),'The inferred settlement uses the resolved invoice label too');
   const inferred=paidLabel.data.entries.find(e=>e.documentId===14&&e.source==='inferred-payment');assert.ok(!inferred.descriptionEditable,'Synthetic payments do not offer an independent source edit');
+  assert.equal(inferred.category,'Payment');assert.equal(inferred.categoryOverride,false);assert.equal(inferred.defaultCategory,undefined,'Inferred payments must not inherit the invoice display classification');
 
   // The Treasury remains authoritative for values, while the account label is independent.
   let response=await app.treasuryPOST(req('/api/treasury',adminCookie,{action:'opening',month:'2026-12',version:0,amountCents:0}));assert.equal(response.status,200);let cashbook=await response.json();
@@ -93,23 +102,23 @@ test('ledger descriptions follow document titles and can be customized without c
   const cashSource=await db.prepare('SELECT id FROM client_financial_transactions WHERE source_key=?').bind('treasury-payment:'+cash.id).first();
   state=await ledger();const cashEntry=find(state,'transaction',cashSource.id);assert.equal(cashEntry.descriptionEditable,true);assert.equal(cashEntry.editable,false,'Amount editing remains restricted to Treasury');
   const cashBefore=(await db.prepare('SELECT * FROM treasury_entries WHERE id=?').bind(cash.id).first());const transactionBefore=(await db.prepare('SELECT * FROM client_financial_transactions WHERE id=?').bind(cashSource.id).first());
-  const cashCustom=await post(action(cashEntry,'دفعة شهر ديسمبر'));assert.equal(cashCustom.status,200);assert.equal(find(cashCustom.data,'transaction',cashSource.id).description,'دفعة شهر ديسمبر');
+  const cashCustom=await post({...action(cashEntry,'دفعة شهر ديسمبر'),category:'Monthly client payments'});assert.equal(cashCustom.status,200);assert.equal(find(cashCustom.data,'transaction',cashSource.id).description,'دفعة شهر ديسمبر');assert.equal(find(cashCustom.data,'transaction',cashSource.id).category,'Monthly client payments');
   assert.deepEqual(await db.prepare('SELECT * FROM treasury_entries WHERE id=?').bind(cash.id).first(),cashBefore);assert.deepEqual(await db.prepare('SELECT * FROM client_financial_transactions WHERE id=?').bind(cashSource.id).first(),transactionBefore);
   await cashSave({...cash,editing:true,amountCents:-2500,description:'Changed source description'});
-  state=await ledger();assert.equal(find(state,'transaction',cashSource.id).description,'دفعة شهر ديسمبر');assert.equal(find(state,'transaction',cashSource.id).creditCents,-2500);assert.equal(find(state,'transaction',cashSource.id).defaultDescription,'Changed source description');
+  state=await ledger();assert.equal(find(state,'transaction',cashSource.id).description,'دفعة شهر ديسمبر');assert.equal(find(state,'transaction',cashSource.id).creditCents,-2500);assert.equal(find(state,'transaction',cashSource.id).defaultDescription,'Changed source description');assert.equal(find(state,'transaction',cashSource.id).category,'Monthly client payments');assert.equal(find(state,'transaction',cashSource.id).defaultCategory,'تسوية');
   await cashSave({...cash,editing:true,amountCents:3500,description:'Changed source description'});assert.equal(find(await ledger(),'transaction',cashSource.id).description,'دفعة شهر ديسمبر');
   // Reassigning a receipt cannot carry a client's private statement label to another client.
   await cashSave({...cash,editing:true,clientId:2,amountCents:3500,description:'Receipt moved to another client'});
-  assert.equal(find(await ledger(),'transaction',cashSource.id),undefined);const moved=find(await ledger(adminCookie,2),'transaction',cashSource.id);assert.equal(moved.description,'Receipt moved to another client');assert.ok(!moved.descriptionOverride);
+  assert.equal(find(await ledger(),'transaction',cashSource.id),undefined);const moved=find(await ledger(adminCookie,2),'transaction',cashSource.id);assert.equal(moved.description,'Receipt moved to another client');assert.ok(!moved.descriptionOverride);assert.equal(moved.category,'');assert.equal(moved.categoryOverride,false,'A previous client classification cannot follow an ordinary source reassignment');
   assert.notEqual((await post(action(cashEntry,'Leaking stale client label'))).status,200);
   const movedLabel=await post(action(moved,'Second client label',2));assert.equal(movedLabel.status,200);
   await cashSave({action:'delete',month:'2026-12',id:cash.id});assert.equal(find(await ledger(adminCookie,2),'transaction',cashSource.id),undefined);
   assert.ok([404,409].includes((await post(action(moved,'Deleted source label',2))).status));
   // Reused numeric IDs belong to a new source identity, even with the same timestamp/code.
-  state=await ledger();const recycled=find(state,'invoice',11);assert.equal((await post(action(recycled,'Old invoice private label'))).status,200);
+  state=await ledger();const recycled=find(state,'invoice',11);assert.equal((await post({...action(recycled,'Old invoice private label'),category:'Old private class'})).status,200);
   const oldInvoice=await db.prepare('SELECT generated_code,created_at FROM documents WHERE id=11').first();await db.prepare('DELETE FROM documents WHERE id=11').run();
   await addInvoice({id:11,categoryId:other.id,items:[{id:'new',kind:'custom',description:'Replacement invoice title',qty:1,unitPrice:100}],code:oldInvoice.generated_code,createdAt:oldInvoice.created_at});
-  const replacement=find(await ledger(),'invoice',11);assert.equal(replacement.description,'Replacement invoice title');assert.ok(!replacement.descriptionOverride);assert.notEqual((await post(action(recycled,'Stale recycled label'))).status,200);
+  const replacement=find(await ledger(),'invoice',11);assert.equal(replacement.description,'Replacement invoice title');assert.ok(!replacement.descriptionOverride);assert.equal(replacement.category,'Invoice');assert.equal(replacement.categoryOverride,false,'Recycled source IDs cannot inherit old classifications');assert.notEqual((await post(action(recycled,'Stale recycled label'))).status,200);
 
   // A client change between reading the version and writing the override must roll back.
   const raced=find(await ledger(),'invoice',12),originalBatch=db.batch;let reassigned=false;
@@ -131,4 +140,45 @@ test('ledger descriptions follow document titles and can be customized without c
   assert.notEqual((await post(action(secureEntry,'Wrong client',2))).status,200);
   for(const description of ['', '   ', 'x'.repeat(2001)])assert.equal((await post(action(secureEntry,description))).status,400);
   assert.deepEqual(await financialSnapshot(),safeSources);assert.equal(find(await ledger(),'invoice',10).description,secureEntry.description);
+
+  await t.test('invoice category labels are independent of descriptions and never alter the financial source',async()=>{
+    const initial=find(await ledger(),'invoice',10),sourceSnapshot=await financialSnapshot();
+    const balanceSnapshot=(await ledger()).entries.map(({key,debitCents,creditCents,balanceCents})=>({key,debitCents,creditCents,balanceCents}));
+    assert.equal(initial.category,'Invoice');assert.equal(initial.defaultCategory,'Invoice');assert.equal(initial.categoryOverride,false);
+    const categorySave=async(entry,description,category,cookie=adminCookie)=>post({...action(entry,description),category},cookie);
+    let response=await categorySave(initial,'Display name for this invoice','  Shooting fees  ',cookies['description-finance']);
+    assert.equal(response.status,200,JSON.stringify(response.data));
+    let current=find(await ledger(),'invoice',10);
+    assert.equal(current.category,'Shooting fees');assert.equal(current.defaultCategory,'Invoice');assert.equal(current.categoryOverride,true);
+    assert.equal(current.description,'Display name for this invoice');assert.equal(current.sourceLabel,initial.sourceLabel);assert.equal(current.source,initial.source);
+    const portalResponse=await app.portalGET(req('/api/client-portal?clientId=1&year=2026',cookies['description-owner']));assert.equal(portalResponse.status,200);
+    const portalLine=(await portalResponse.json()).financials.accounts.find(a=>a.currency==='EGP').entries.find(e=>e.key===current.key);
+    assert.equal(portalLine.category,'Shooting fees');
+    const reportState=await ledger();
+    const categoryReport=app.clientStatementReport(reportState.accounts.find(a=>a.clientId===1),reportState.entries,{year:2026,periodLabel:'2026',currency:'EGP'});
+    assert.equal(categoryReport.rows.find(row=>row.reference==='Description-MG10').category,'Shooting fees\nInvoice');
+
+    // Old clients omit category; changing or clearing the name must preserve its classification.
+    response=await post(action(current,'Renamed independently'));assert.equal(response.status,200);
+    current=find(await ledger(),'invoice',10);assert.equal(current.category,'Shooting fees');assert.equal(current.description,'Renamed independently');
+    response=await post(action(current,null));assert.equal(response.status,200);
+    current=find(await ledger(),'invoice',10);assert.equal(current.description,current.defaultDescription);assert.equal(current.descriptionOverride,false);assert.equal(current.category,'Shooting fees');
+    response=await categorySave(current,'Preserved custom name',null);assert.equal(response.status,200);
+    current=find(await ledger(),'invoice',10);assert.equal(current.category,'Invoice');assert.equal(current.categoryOverride,false);assert.equal(current.description,'Preserved custom name');
+    response=await categorySave(current,current.description,'Agency services');assert.equal(response.status,200);
+    const stale=current;current=find(await ledger(),'invoice',10);
+    assert.equal((await categorySave(stale,'Stale description','Stale category')).status,409,'Category changes invalidate the shared display revision');
+    const parallel=await Promise.all([categorySave(current,current.description,'First class'),categorySave(current,current.description,'Second class')]);
+    assert.deepEqual(parallel.map(row=>row.status).sort(),[200,409]);
+    current=find(await ledger(),'invoice',10);assert.ok(['First class','Second class'].includes(current.category));
+    const beforeReset=current;
+    response=await categorySave(current,current.description,null);assert.equal(response.status,200);
+    current=find(await ledger(),'invoice',10);assert.equal(current.category,'Invoice');assert.equal(current.categoryOverride,false);
+    assert.equal((await categorySave(beforeReset,beforeReset.description,'Resurrecting a reset category')).status,409);
+    for(const category of ['', '   ', 'x'.repeat(201)])assert.equal((await categorySave(current,current.description,category)).status,400);
+    assert.notEqual((await post({...action(current,current.description,2),category:'Wrong client class'})).status,200);
+    for(const cookie of [cookies['description-owner'],cookies['description-staff'],previewCookie])assert.ok([401,403].includes((await categorySave(current,current.description,'Forbidden class',cookie)).status));
+    assert.deepEqual(await financialSnapshot(),sourceSnapshot,'Display categories do not modify invoice type, category ID, value or payment records');
+    assert.deepEqual((await ledger()).entries.map(({key,debitCents,creditCents,balanceCents})=>({key,debitCents,creditCents,balanceCents})),balanceSnapshot);
+  });
 });

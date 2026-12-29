@@ -14,9 +14,14 @@ export async function ensureClientLedgerDescriptions() {
   await database.prepare(`CREATE TABLE IF NOT EXISTS client_ledger_descriptions (
     source TEXT NOT NULL CHECK(source IN ('invoice','transaction')), source_id INTEGER NOT NULL,
     source_identity TEXT NOT NULL, client_id INTEGER NOT NULL, source_created_at TEXT NOT NULL,
-    source_key TEXT NOT NULL, description TEXT, version INTEGER NOT NULL DEFAULT 0,
+    source_key TEXT NOT NULL, description TEXT, category TEXT, version INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(source,source_id,source_identity,client_id,source_created_at,source_key)
   )`).run();
+  const overrideColumns=(await database.prepare('PRAGMA table_info(client_ledger_descriptions)').all<{name:string}>()).results;
+  if(!overrideColumns.some(column=>column.name==='category')) {
+    try { await database.prepare('ALTER TABLE client_ledger_descriptions ADD COLUMN category TEXT').run(); }
+    catch(error) { if(!/duplicate column name/i.test(String(error)))throw error; }
+  }
   for (const table of Object.values(sourceTables)) {
     const columns = (await database.prepare(`PRAGMA table_info(${table})`).all<{name:string}>()).results;
     if (!columns.some(column=>column.name===identityColumn)) {
@@ -75,15 +80,27 @@ function sourceSnapshot(source: LedgerDescriptionSource,row: Row) {
 export function ledgerDescriptionVersion(source: LedgerDescriptionSource,row: Row,revision:number) {
   return createHash('sha256').update(JSON.stringify([source,sourceSnapshot(source,row),revision])).digest('hex');
 }
-export function resolvedLedgerDescription(source: LedgerDescriptionSource,row: Row,defaultDescription:string,overrides:Map<string,Row>): Pick<ClientLedgerEntry,'description'|'descriptionEditable'|'descriptionVersion'|'descriptionOverride'|'defaultDescription'> {
+/** Display labels never change the underlying posting type or treasury category. */
+export function transactionLedgerCategory(row:Row) {
+  const type=text(row.type);
+  const treasurySettlement=text(row.source_key).startsWith('treasury-payment:')&&type==='refund';
+  const negativeCredit=Math.round(Number(row.amount??0)*100)*Number(row.ledger_sign??1)<0&&['payment','credit'].includes(type);
+  return text(row.ledger_category)||(treasurySettlement||negativeCredit?'تسوية':'');
+}
+
+export function resolvedLedgerDescription(source: LedgerDescriptionSource,row: Row,defaultDescription:string,overrides:Map<string,Row>,defaultCategory=''): Pick<ClientLedgerEntry,'description'|'descriptionEditable'|'descriptionVersion'|'descriptionOverride'|'defaultDescription'|'category'|'categoryOverride'|'defaultCategory'> {
   const override=overrides.get(ledgerDescriptionIdentityKey(source,row));
   const overridden=typeof override?.description==='string';
+  const categoryOverridden=typeof override?.category==='string';
   return {
     description:overridden?String(override.description):defaultDescription,
     descriptionEditable:true,
     descriptionVersion:ledgerDescriptionVersion(source,row,Number(override?.version??0)),
     descriptionOverride:overridden,
     defaultDescription,
+    category:categoryOverridden?String(override.category):defaultCategory,
+    categoryOverride:categoryOverridden,
+    defaultCategory,
   };
 }
 

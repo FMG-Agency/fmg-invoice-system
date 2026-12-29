@@ -1,6 +1,6 @@
 import { database } from './database';
 import { ClientLedgerError, ensureClientLedger } from './client-ledger';
-import { ledgerDescriptionIdentity, ledgerDescriptionIdentityWhere, ledgerDescriptionSourceGuard, ledgerDescriptionVersion } from './client-ledger-description';
+import { ledgerDescriptionIdentity, ledgerDescriptionIdentityWhere, ledgerDescriptionSourceGuard, ledgerDescriptionVersion, transactionLedgerCategory } from './client-ledger-description';
 import { ensureTreasury, treasuryState } from './treasury';
 import type { LedgerTreasuryEditContext } from './client-ledger-types';
 
@@ -16,9 +16,9 @@ export async function treasuryLedgerSource(transactionId:number,clientId:number)
   const original=await database.prepare("SELECT id,month,client_id FROM treasury_entries WHERE id=? AND client_id=? AND ledger_linked=1 AND kind='income'").bind(id,clientId).first<{id:string;month:string;client_id:number}>();
   if(!original) throw new ClientLedgerError('حركة الخزنة الأصلية اتغيرت أو لم تعد مرتبطة بهذا العميل. حدّث الكشف.',409);
   const identity=ledgerDescriptionIdentity('transaction',row);
-  const override=await database.prepare(`SELECT description,version FROM client_ledger_descriptions WHERE ${ledgerDescriptionIdentityWhere}`).bind(...identity).first<Row>();
+  const override=await database.prepare(`SELECT description,category,version FROM client_ledger_descriptions WHERE ${ledgerDescriptionIdentityWhere}`).bind(...identity).first<Row>();
   const revision=Number(override?.version??0);
-  return {row,original,identity,revision,description:typeof override?.description==='string'?override.description:null,descriptionVersion:ledgerDescriptionVersion('transaction',row,revision)};
+  return {row,original,identity,revision,description:typeof override?.description==='string'?override.description:null,category:typeof override?.category==='string'?override.category:null,defaultCategory:transactionLedgerCategory(row),descriptionVersion:ledgerDescriptionVersion('transaction',row,revision)};
 }
 
 export async function getLedgerTreasuryEditContext(transactionId:number,clientId:number):Promise<LedgerTreasuryEditContext> {
@@ -33,7 +33,7 @@ export async function getLedgerTreasuryEditContext(transactionId:number,clientId
     AND COALESCE((SELECT version FROM client_ledger_descriptions WHERE ${ledgerDescriptionIdentityWhere}),0)=?`)
     .bind(state.month,state.version,...sourceGuard.args,...source.identity,source.revision).first();
   if(!entry || state.month!==source.original.month || !current) throw new ClientLedgerError('الحركة اتغيرت أثناء تحميلها. افتح التعديل مرة أخرى.',409);
-  return {state,entry,ledger:{transactionId,clientId,descriptionVersion:source.descriptionVersion,description:source.description}};
+  return {state,entry,ledger:{transactionId,clientId,descriptionVersion:source.descriptionVersion,description:source.description,category:source.category,defaultCategory:source.defaultCategory}};
 }
 
 /** These guards execute in the same transaction as source and projection writes. */
@@ -48,9 +48,9 @@ export function treasuryLedgerEditGuards(source:Awaited<ReturnType<typeof treasu
 }
 
 /** Client changes give the projection a new identity; write against that identity. */
-export function treasuryLedgerDescriptionStatement(sourceId:string,description:string|null) {
-  return database.prepare(`INSERT INTO client_ledger_descriptions(source,source_id,source_identity,client_id,source_created_at,source_key,description,version)
-    SELECT 'transaction',id,ledger_description_identity,client_id,created_at,source_key,?,1 FROM client_financial_transactions WHERE source_key=?
+export function treasuryLedgerDescriptionStatement(sourceId:string,description:string|null,category:string|null) {
+  return database.prepare(`INSERT INTO client_ledger_descriptions(source,source_id,source_identity,client_id,source_created_at,source_key,description,category,version)
+    SELECT 'transaction',id,ledger_description_identity,client_id,created_at,source_key,?,?,1 FROM client_financial_transactions WHERE source_key=?
     ON CONFLICT(source,source_id,source_identity,client_id,source_created_at,source_key)
-    DO UPDATE SET description=excluded.description,version=client_ledger_descriptions.version+1`).bind(description,sourcePrefix+sourceId);
+    DO UPDATE SET description=excluded.description,category=excluded.category,version=client_ledger_descriptions.version+1`).bind(description,category,sourcePrefix+sourceId);
 }
