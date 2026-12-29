@@ -142,7 +142,16 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       const result=results[0];
       if(!result.rowsAffected)return Response.json({error:"Task no longer available."},{status:409});
 
-      await notifyUsers([...new Set(ids)],{type:"task_updated",title:"Task updated",message:sessionName(session)+" updated “"+payload.data.title+"”.",targetView:task.plan_slot?"standard-tasks":"tasks",entityId:payload.id,actorUserId:session.userId});
+      const targetView = task.plan_slot ? "standard-tasks" : "tasks";
+      const affectedUsers = [...new Set([...ids, Number(task.created_by_user_id)])].filter(id => id !== session.userId);
+      await notifyUsers(affectedUsers,{type:"task_updated",title:"Task updated",message:sessionName(session)+" updated “"+payload.data.title+"”.",targetView,entityId:payload.id,actorUserId:session.userId});
+      const previousTeam = JSON.parse(String(task.assigned_users_json || "[]")) as { id: number }[];
+      const removedUsers = [...new Set([Number(task.assigned_user_id), ...previousTeam.map(person => Number(person.id))])].filter(id => !ids.includes(id));
+      if (removedUsers.length) await notifyUsers(removedUsers, {
+        type: "task_unassigned", title: "Task reassigned",
+        message: `${sessionName(session)} reassigned “${payload.data.title}”. It is no longer assigned to you.`,
+        targetView, entityId: payload.id, actorUserId: session.userId,
+      });
       return Response.json(await getTasksState(session,taskCalendar(request)));
     }
 

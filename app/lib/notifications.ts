@@ -177,18 +177,29 @@ export async function testDevicePush(userId: number) {
 export async function notifyUsers(userIds: number[], input: NotificationInput) {
   try {
     await ensureNotificationsDatabase();
-    const uniqueUsers = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0 && id !== input.actorUserId))];
-    for (const userId of uniqueUsers) {
-      const result = await database.prepare(`INSERT INTO system_notifications
-          (user_id, type, title, message, target_view, entity_id) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(userId, input.type.slice(0, 80), input.title.slice(0, 180), input.message.slice(0, 600),
-          input.targetView, input.entityId ?? null).run();
-      const notificationId = Number(result.meta.last_row_id);
-      await sendPush(userId, notificationId, input);
-    }
   } catch {
-    console.error("Notification delivery failed");
+    console.error("Notification inbox initialization failed");
+    return;
   }
+  const uniqueUsers = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0 && id !== input.actorUserId))];
+  const saved: { userId: number; notificationId: number }[] = [];
+  // Persist every eligible recipient's inbox before waiting for any device service.
+  for (const userId of uniqueUsers) {
+    try {
+      const result = await database.prepare(`INSERT INTO system_notifications
+          (user_id, type, title, message, target_view, entity_id)
+          SELECT id, ?, ?, ?, ?, ? FROM auth_users WHERE id = ? AND active = 1`)
+        .bind(input.type.slice(0, 80), input.title.slice(0, 180), input.message.slice(0, 600),
+          input.targetView, input.entityId ?? null, userId).run();
+      if (result.meta.changes) saved.push({ userId, notificationId: Number(result.meta.last_row_id) });
+    } catch {
+      console.error("Notification inbox save failed", { userId });
+    }
+  }
+  const deliveries = await Promise.allSettled(saved.map(({ userId, notificationId }) => sendPush(userId, notificationId, input)));
+  deliveries.forEach((delivery, index) => {
+    if (delivery.status === "rejected") console.error("Notification push failed", { notificationId: saved[index].notificationId });
+  });
 }
 
 // Send an already persisted notification without inserting a second inbox entry.

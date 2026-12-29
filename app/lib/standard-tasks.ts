@@ -1,4 +1,5 @@
 import { database } from "./database";
+import { notifyUsers } from "./notifications";
 
 // Keep Cairo wall-clock time when moving a plan to a month of a different length.
 function moveMonth(value: string, offset: number) {
@@ -35,8 +36,26 @@ export async function prepareStandardMonth(calendar: string) {
     return database.prepare(`INSERT INTO agency_tasks(review_required,plan_slot,plan_generated,title,start_at,deadline_at,
       assigned_user_id,assigned_user_name,assigned_user_role,created_by_user_id,created_by_name,created_by_role,details,brief,task_notes,grid_notes,references_json,grid_cells_json,grid_post_notes_json,assigned_users_json,individual_tracking)
       SELECT '1',?,'1',?,?,?,assigned_user_id,assigned_user_name,assigned_user_role,created_by_user_id,created_by_name,created_by_role,details,brief,task_notes,grid_notes,references_json,grid_cells_json,grid_post_notes_json,assigned_users_json,'1'
-      FROM agency_tasks WHERE id=? AND NOT EXISTS (SELECT 1 FROM skipped_plan_months WHERE slot=?) ON CONFLICT(plan_slot) WHERE plan_slot<>'' DO NOTHING`)
+      FROM agency_tasks WHERE id=? AND NOT EXISTS (SELECT 1 FROM skipped_plan_months WHERE slot=?) ON CONFLICT(plan_slot) WHERE plan_slot<>'' DO NOTHING
+      RETURNING id,title,deadline_at,assigned_user_id,assigned_users_json`)
       .bind(slot,source.client+" · "+month+"/"+year+" content plan · Part "+slot.slice(-1),start,deadline,source.id,slot);
   });
-  if (inserts.length) await database.batch(inserts);
+  if (!inserts.length) return;
+  const created = await database.batch(inserts);
+  // RETURNING only includes rows inserted by this call, so concurrent calendar
+  // loads and repeated visits cannot send duplicate assignment notifications.
+  // Dispatch separate tasks together: a slow device must not delay another
+  // task's inbox notification until its push request finishes.
+  await Promise.all(created.map(async result => {
+    const task = result.rows[0];
+    if (!task) return;
+    const team = JSON.parse(String(task.assigned_users_json || "[]")) as { id: number }[];
+    await notifyUsers([Number(task.assigned_user_id), ...team.map(person => Number(person.id))], {
+      type: "task_assigned",
+      title: "Monthly plan assigned",
+      message: String(task.title) + " · Due " + String(task.deadline_at).replace("T", " "),
+      targetView: "standard-tasks",
+      entityId: Number(task.id),
+    });
+  }));
 }
