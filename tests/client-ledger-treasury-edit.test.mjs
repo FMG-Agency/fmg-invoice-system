@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+
+test('client statements edit Treasury sources atomically with real finance authorization', async t => {
+  // This fixture never reads local environment files or connects to production services.
+  process.env.TURSO_DATABASE_URL = 'file::memory:';
+  delete process.env.TURSO_AUTH_TOKEN;
+  delete process.env.VAPID_PRIVATE_KEY;
+  delete process.env.VAPID_PUBLIC_KEY;
+  await mkdir('work', { recursive: true });
+  await build({
+    stdin: { contents: `
+      export {POST as authenticate} from './app/api/auth/route';
+      export {POST as accountView} from './app/api/account-view/route';
+      export {GET as stateGET} from './app/api/state/route';
+      export {GET as ledgerGET,POST as ledgerPOST} from './app/api/client-ledger/route';
+      export {GET as contextGET} from './app/api/client-ledger/treasury-entry/route';
+      export {GET as portalGET} from './app/api/client-portal/route';
+      export {GET as treasuryGET,POST as treasuryPOST} from './app/api/treasury/route';
+      export {database,closeTestDatabase} from './app/lib/database';`, resolveDir: process.cwd() },
+    outfile: 'work/client-ledger-treasury-edit-test.mjs', bundle: true, platform: 'node', format: 'esm', packages: 'external',
+    plugins: [{ name: 'isolated-treasury-edit-services', setup(builder) {
+      builder.onResolve({ filter: /^@vercel\/blob$/ }, () => ({ path: 'blob', namespace: 'fixture' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: "export async function put(){return {url:'fixture'}}export async function del(){}export async function get(){return null}" }));
+      builder.onLoad({ filter: /[\\/]app[\\/]lib[\\/]database\.ts$/ }, async ({ path }) => ({ contents: await readFile(path,'utf8') + '\nexport function closeTestDatabase(){client?.close();client=null;}', loader: 'ts' }));
+    }}],
+  });
+  const app = await import('../work/client-ledger-treasury-edit-test.mjs'), db = app.database;
+  t.after(() => app.closeTestDatabase());
+  for (const file of (await readdir('drizzle')).filter(file => file.endsWith('.sql')).sort()) {
+    for (const sql of (await readFile('drizzle/' + file,'utf8')).split('--> statement-breakpoint').filter(sql => sql.trim())) await db.prepare(sql).run();
+  }
+  const request = (url, cookie = '', body, headers = {}) => new Request('https://fixture.test' + url, {
+    method: body === undefined ? 'GET' : 'POST', headers: { cookie, 'content-type': 'application/json', ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const result = async promise => { const response = await promise; return { status: response.status, data: await response.json() }; };
+  const success = async promise => { const response = await result(promise); assert.equal(response.status,200,JSON.stringify(response.data)); return response.data; };
+  const password = 'IsolatedTreasuryEditFixture123';
+  const setup = await app.authenticate(request('/api/auth','',{ action: 'setup', username: 'treasury-edit-admin', password }));
+  assert.equal(setup.status,201);
+  const adminCookie = setup.headers.get('set-cookie').split(';')[0];
+  await success(app.stateGET(request('/api/state',adminCookie)));
+  await db.prepare("INSERT INTO clients(id,name,company_name,owner_name,phone,email,address,notes,lifecycle_status) VALUES(1,'First brand','First brand','Owner','','','','','active'),(2,'Second brand','Second brand','Owner','','','','','active')").run();
+  await db.prepare("INSERT INTO production_work_orders(id,client_id,client_name,bundle_catalog_id,bundle_name,work_date,created_by_user_id,created_by_name,created_by_role) VALUES(1,1,'First brand',1,'Fixture bundle','2026-12-01',1,'Admin','Administrator'),(2,2,'Second brand',1,'Fixture bundle','2026-12-01',1,'Admin','Administrator')").run();
+  const template = await db.prepare('SELECT password_hash,password_salt,password_iterations FROM auth_users WHERE id=1').first();
+  const fixtures = [[2,'edit-finance','Finance',null,['finance']],[3,'edit-staff','Team Member',null,['clients']],[4,'edit-owner','Client Owner',1,['client_portal']],[5,'edit-marketing','Client Marketing',1,['client_portal']]];
+  const cookies = {};
+  for (const [id,username,role,clientId,permissions] of fixtures) {
+    await db.prepare('INSERT INTO auth_users(id,username,display_name,role_label,password_hash,password_salt,password_iterations,is_admin,active,permissions_json,client_id) VALUES(?,?,?,?,?,?,?,0,1,?,?)').bind(id,username,username,role,template.password_hash,template.password_salt,template.password_iterations,JSON.stringify(permissions),clientId).run();
+    const response = await app.authenticate(request('/api/auth','',{ action: 'login', username, password, accountType: clientId === null ? 'team' : 'client' }));
+    assert.equal(response.status,200);
+    cookies[username] = response.headers.get('set-cookie').split(';')[0];
+  }
+  const treasury = (month = '2026-12') => success(app.treasuryGET(request('/api/treasury?month=' + month,adminCookie)));
+  const ledger = (clientId = 1, year = 2026) => success(app.ledgerGET(request(`/api/client-ledger?year=${year}&currency=EGP&clientId=${clientId}`,adminCookie)));
+  const post = (body,cookie = adminCookie,headers = {}) => app.treasuryPOST(request('/api/treasury',cookie,body,headers));
+  const ledgerPost = body => app.ledgerPOST(request('/api/client-ledger?year=2026&currency=EGP&clientId=1',adminCookie,body));
+  const context = (transactionId,clientId = 1,cookie = adminCookie,headers = {}) => app.contextGET(request(`/api/client-ledger/treasury-entry?transactionId=${transactionId}&clientId=${clientId}`,cookie,undefined,headers));
+  const receiptRows = id => db.prepare('SELECT * FROM client_financial_transactions WHERE source_key=? ORDER BY id').bind('treasury-payment:' + id).all().then(value => value.results);
+  const snapshot = async () => {
+    const tables = ['treasury_entries','treasury_months','treasury_opening_balances','client_financial_transactions','client_ledger_descriptions'];
+    const values = await Promise.all(tables.map(table => db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all()));
+    return Object.fromEntries(tables.map((table,index) => [table,values[index].results]));
+  };
+  const unchanged = async (promiseFactory,statuses) => {
+    const before = await snapshot(), response = await result(promiseFactory());
+    assert.ok(statuses.includes(response.status),JSON.stringify(response));
+    assert.deepEqual(await snapshot(),before,'Rejected edits cannot partially change either ledger, labels, opening balances or month versions');
+    return response;
+  };
+  const editBody = (ctx,changes = {},description = ctx.ledger.description) => ({
+    ...ctx.entry, action: 'save', editing: true, month: ctx.state.month, version: ctx.state.version,
+    postToClientAccount: Boolean(ctx.entry.postToClientAccount), ...changes,
+    ledgerSource: { ...ctx.ledger, description },
+  });
+  let state = await treasury();
+  const income = state.categories.find(row => row.kind === 'income'), expense = state.categories.find(row => row.kind === 'expense');
+  const incomeSub = state.subcategories.find(row => row.categoryId === income.id), expenseSub = state.subcategories.find(row => row.categoryId === expense.id);
+  const insta = state.methods.find(row => row.name === 'InstaPay'), cash = state.methods.find(row => row.name === 'نقدي');
+  assert.ok(insta && cash);
+  state = await success(post({ action: 'opening', month: '2026-12', version: state.version, amountCents: 100000, balances: [{ methodId: insta.id, amountCents: 100000 }] }));
+  await ledger();
+  const create = async (changes = {}) => {
+    const current = await treasury();
+    const entry = { action: 'save', id: crypto.randomUUID(), editing: false, month: current.month, version: current.version, date: '2026-12-10', kind: 'income', categoryId: income.id, subcategoryId: incomeSub.id, methodId: insta.id, amountCents: 10000, description: 'Original client receipt', party: 'Original payer', reference: 'EDIT-1', clientId: 1, workOrderId: null, postToClientAccount: true, ...changes };
+    await success(post(entry));
+    return { entry, transaction: (await receiptRows(entry.id))[0] };
+  };
+  const primary = await create(), transactionId = primary.transaction.id;
+  const unrelated = await create({ clientId: 2, amountCents: 5000, description: 'Unrelated receipt' });
+  const unrelatedBefore = { entry: await db.prepare('SELECT * FROM treasury_entries WHERE id=?').bind(unrelated.entry.id).first(), receipt: await receiptRows(unrelated.entry.id) };
+
+  await t.test('context is internal Finance only and private source metadata never reaches client portal', async () => {
+    for (const cookie of [adminCookie,cookies['edit-finance']]) {
+      const ctx = await success(context(transactionId,1,cookie));
+      assert.equal(ctx.entry.id,primary.entry.id);
+      assert.equal(ctx.state.month,'2026-12');
+      assert.equal(ctx.ledger.transactionId,transactionId);
+      assert.equal(ctx.ledger.clientId,1);
+      assert.equal(ctx.ledger.description,null);
+      assert.equal(typeof ctx.ledger.descriptionVersion,'string');
+    }
+    const line = (await ledger()).entries.find(row => row.id === transactionId && row.source === 'transaction');
+    assert.equal(line.treasuryEntryId,primary.entry.id);
+    assert.equal(line.treasuryMonth,'2026-12');
+    const portal = await success(app.portalGET(request('/api/client-portal?clientId=1&year=2026',cookies['edit-owner'])));
+    const publicLine = portal.financials.accounts.find(row => row.currency === 'EGP').entries.find(row => row.key === line.key);
+    assert.ok(publicLine);
+    assert.equal(Object.hasOwn(publicLine,'treasuryEntryId'),false);
+    assert.equal(Object.hasOwn(publicLine,'treasuryMonth'),false);
+    const preview = await app.accountView(request('/api/account-view',adminCookie,{ userId: 2 }));
+    assert.equal(preview.status,200);
+    const previewCookie = adminCookie + '; ' + preview.headers.get('set-cookie').split(';')[0];
+    const ctx = await success(context(transactionId));
+    for (const cookie of [cookies['edit-staff'],cookies['edit-owner'],cookies['edit-marketing'],previewCookie]) {
+      await unchanged(() => context(transactionId,1,cookie),[401,403]);
+      await unchanged(() => post(editBody(ctx,{ amountCents: 99999 }),cookie),[401,403]);
+    }
+    await unchanged(() => context(transactionId,1,''),[401]);
+    await unchanged(() => post(editBody(ctx),''),[401]);
+    await unchanged(() => context(transactionId,1,adminCookie,{ origin: 'https://other.invalid' }),[403]);
+    await unchanged(() => post(editBody(ctx),adminCookie,{ origin: 'https://other.invalid' }),[403]);
+  });
+
+  await t.test('full finance edits and positive/negative flips preserve one receipt and correct balances', async () => {
+    let ctx = await success(context(transactionId));
+    await success(post(editBody(ctx,{ date: '2026-12-11', amountCents: -12345, methodId: cash.id, description: 'Refund source description', party: 'Updated payer', reference: 'EDIT-2', workOrderId: 1 },'Client statement custom label'),cookies['edit-finance']));
+    ctx = await success(context(transactionId));
+    assert.equal(ctx.entry.amountCents,-12345);
+    assert.equal(ctx.entry.date,'2026-12-11');
+    assert.equal(ctx.entry.methodId,cash.id);
+    assert.equal(ctx.entry.party,'Updated payer');
+    assert.equal(ctx.entry.workOrderId,1);
+    assert.equal(ctx.ledger.description,'Client statement custom label');
+    let rows = await receiptRows(primary.entry.id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].id,transactionId);
+    assert.equal(rows[0].type,'refund');
+    assert.equal(rows[0].amount,123.45);
+    assert.equal(rows[0].transaction_date,'2026-12-11');
+    assert.equal(rows[0].payment_method,cash.name);
+    assert.equal(rows[0].reference,'EDIT-2');
+    assert.equal(rows[0].notes,'Refund source description');
+    let account = await ledger(), line = account.entries.find(row => row.key === 'transaction:' + transactionId);
+    assert.equal(line.creditCents,-12345);
+    assert.equal(line.debitCents,0);
+    assert.equal(line.description,'Client statement custom label');
+    assert.equal(account.accounts.find(row => row.clientId === 1).balanceCents,12345);
+    state = await treasury();
+    assert.equal(state.closingCents,92655);
+    assert.equal(state.balances.find(row => row.methodId === insta.id).closingCents,105000);
+    assert.equal(state.balances.find(row => row.methodId === cash.id).closingCents,-12345);
+    await success(post(editBody(ctx,{ amountCents: 23456, methodId: insta.id, description: 'Positive receipt again' },null)));
+    rows = await receiptRows(primary.entry.id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].id,transactionId);
+    assert.equal(rows[0].type,'payment');
+    account = await ledger(); line = account.entries.find(row => row.key === 'transaction:' + transactionId);
+    assert.equal(line.description,'Positive receipt again');
+    assert.equal(line.descriptionOverride,false);
+    assert.equal(line.creditCents,23456);
+    assert.equal(account.accounts.find(row => row.clientId === 1).balanceCents,-23456);
+    assert.equal((await treasury()).closingCents,128456);
+  });
+
+  await t.test('invalid sources and stale month or label snapshots reject without partial edits', async () => {
+    const ctx = await success(context(transactionId));
+    await unchanged(() => context(transactionId,2),[400,404,409]);
+    await unchanged(() => context(999999,1),[404]);
+    const manual = await db.prepare("INSERT INTO client_financial_transactions(client_id,type,amount,currency,transaction_date,source_key) VALUES(2,'payment',1,'EGP','2025-01-01','manual-fixture-context') RETURNING id").first();
+    await unchanged(() => context(manual.id,2),[400,404,409]);
+    for (const patch of [
+      { id: unrelated.entry.id }, { editing: false }, { version: ctx.state.version - 1 },
+      { workOrderId: 2 }, { subcategoryId: expenseSub.id },
+      { ledgerSource: { ...ctx.ledger, clientId: 2 } },
+      { ledgerSource: { ...ctx.ledger, transactionId: unrelated.transaction.id } },
+      { ledgerSource: { ...ctx.ledger, descriptionVersion: 'stale-token' } },
+    ]) await unchanged(() => post({ ...editBody(ctx,{ amountCents: 99999 }), ...patch }),[400,403,404,409]);
+    const line = (await ledger()).entries.find(row => row.key === 'transaction:' + transactionId);
+    await success(ledgerPost({ action: 'saveEntryDescription', source: 'transaction', id: transactionId, clientId: 1, version: line.descriptionVersion, description: 'Concurrent label' }));
+    await unchanged(() => post(editBody(ctx,{ amountCents: 99999 },null)),[409]);
+    const current = await success(context(transactionId));
+    await success(post(editBody(current,{},null)));
+    const currentVersion = (await treasury()).version;
+    await unchanged(() => post({ ...editBody(current,{},'Cannot resurrect old override'), version: currentVersion }),[409]);
+    const latestLine = (await ledger()).entries.find(row => row.key === 'transaction:' + transactionId);
+    await unchanged(() => ledgerPost({ action: 'saveTransaction', id: transactionId, version: latestLine.version, requestId: crypto.randomUUID(), clientId: 1, documentId: null, type: 'payment', amountCents: 1, currency: 'EGP', date: '2026-12-11', description: 'Bypass source' }),[403]);
+  });
+
+  await t.test('duplicate simultaneous submits create exactly one financial revision and one projection', async () => {
+    const ctx = await success(context(transactionId));
+    const body = editBody(ctx,{},'Winning concurrent save');
+    const responses = await Promise.all([result(post(body)),result(post(body))]);
+    assert.deepEqual(responses.map(row => row.status).sort(),[200,409]);
+    const after = await success(context(transactionId));
+    assert.equal(after.state.version,ctx.state.version + 1);
+    assert.equal(after.entry.amountCents,ctx.entry.amountCents);
+    assert.equal(after.ledger.description,'Winning concurrent save');
+    const rows = await receiptRows(primary.entry.id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].id,transactionId);
+  });
+
+  await t.test('cross-month edits require both openings and fresh versions and move one source atomically', async () => {
+    let ctx = await success(context(transactionId));
+    await unchanged(() => post(editBody(ctx,{ date: '2027-01-05', destinationVersion: 0 })),[400,409]);
+    let january = await treasury('2027-01');
+    january = await success(post({ action: 'opening', month: january.month, version: january.version, amountCents: 200000, balances: [{ methodId: cash.id, amountCents: 200000 }] }));
+    ctx = await success(context(transactionId));
+    await unchanged(() => post(editBody(ctx,{ date: '2027-01-05' })),[400,409]);
+    await unchanged(() => post(editBody(ctx,{ date: '2027-01-05', destinationVersion: january.version - 1 })),[409]);
+    const sourceVersion = ctx.state.version, targetVersion = january.version;
+    await success(post(editBody(ctx,{ date: '2027-01-05', destinationVersion: targetVersion, amountCents: 30000, methodId: cash.id, clientId: 2, workOrderId: 2, description: 'Reassigned January receipt' },null)));
+    const december = await treasury(); january = await treasury('2027-01');
+    assert.equal(december.version,sourceVersion + 1);
+    assert.equal(january.version,targetVersion + 1);
+    assert.equal(december.entries.some(row => row.id === primary.entry.id),false);
+    assert.equal(january.entries.filter(row => row.id === primary.entry.id).length,1);
+    assert.equal(december.closingCents,105000);
+    assert.equal(january.closingCents,230000);
+    assert.equal(january.balances.find(row => row.methodId === cash.id).closingCents,230000);
+    const rows = await receiptRows(primary.entry.id);
+    assert.equal(rows.length,1); assert.equal(rows[0].id,transactionId);
+    assert.equal(rows[0].client_id,2); assert.equal(rows[0].transaction_date,'2027-01-05');
+    assert.equal((await ledger()).entries.some(row => row.id === transactionId),false);
+    const moved = (await ledger(2,2027)).entries.find(row => row.key === 'transaction:' + transactionId);
+    assert.equal(moved.creditCents,30000); assert.equal(moved.description,'Reassigned January receipt');
+    assert.equal(moved.descriptionOverride,false); assert.equal(moved.treasuryMonth,'2027-01');
+    await unchanged(() => context(transactionId,1),[400,404,409]);
+    await unchanged(() => post(editBody(ctx,{ amountCents: 88888 })),[400,404,409]);
+  });
+
+  await t.test('a label changed after validation prevents the financial write inside the transaction', async () => {
+    const ctx = await success(context(transactionId,2));
+    const current = (await ledger(2,2027)).entries.find(row => row.key === 'transaction:' + transactionId);
+    const originalBatch = db.batch;
+    let intercepted = false, expected;
+    db.batch = async statements => {
+      if (!intercepted && statements.some(statement => /UPDATE treasury_entries SET/i.test(statement.sql))) {
+        intercepted = true;
+        await success(ledgerPost({ action: 'saveEntryDescription', source: 'transaction', id: transactionId, clientId: 2, version: current.descriptionVersion, description: 'Concurrent winning label' }));
+        expected = await snapshot();
+      }
+      return originalBatch.call(db,statements);
+    };
+    try {
+      const response = await result(post(editBody(ctx,{ amountCents: -98765 },'Losing stale label')));
+      assert.ok(intercepted,'The competing edit must run after validation and before the financial batch');
+      assert.equal(response.status,409,JSON.stringify(response.data));
+      assert.deepEqual(await snapshot(),expected,'Only the competing label edit may persist');
+    } finally { db.batch = originalBatch; }
+  });
+
+  await t.test('downstream failures roll back source, projection, custom label and month versions together', async () => {
+    const ctx = await success(context(transactionId,2));
+    const destination = await treasury();
+    await db.prepare("CREATE TRIGGER reject_statement_source_edit BEFORE UPDATE ON client_financial_transactions WHEN NEW.reference='REJECT-FIXTURE' BEGIN SELECT RAISE(ABORT,'fixture downstream failure'); END").run();
+    const originalError = console.error;
+    try {
+      console.error = () => {};
+      await unchanged(() => post(editBody(ctx,{ date: '2026-12-15', destinationVersion: destination.version, amountCents: -9000, reference: 'REJECT-FIXTURE' },'Must roll back this label')),[500]);
+    } finally { console.error = originalError; await db.prepare('DROP TRIGGER reject_statement_source_edit').run(); }
+  });
+
+  await t.test('unlinking, expense conversion and deleted-source attempts affect only their linked movement', async () => {
+    const unlink = await create(), unlinkContext = await success(context(unlink.transaction.id));
+    await success(post(editBody(unlinkContext,{ postToClientAccount: false })));
+    assert.deepEqual(await receiptRows(unlink.entry.id),[]);
+    assert.ok(await db.prepare('SELECT id FROM treasury_entries WHERE id=?').bind(unlink.entry.id).first());
+    await unchanged(() => post(editBody(unlinkContext,{ amountCents: 77777 })),[400,404,409]);
+    const convert = await create(), convertContext = await success(context(convert.transaction.id));
+    const before = await treasury();
+    await success(post(editBody(convertContext,{ kind: 'expense', categoryId: expense.id, subcategoryId: expenseSub.id, amountCents: -2000 },null)));
+    assert.deepEqual(await receiptRows(convert.entry.id),[]);
+    const after = await treasury();
+    assert.equal(after.closingCents,before.closingCents - 10000 + 2000);
+    assert.equal(after.entries.find(row => row.id === convert.entry.id).amountCents,-2000);
+    const deleted = await create(), deletedContext = await success(context(deleted.transaction.id));
+    await success(post({ action: 'delete', month: deletedContext.state.month, version: deletedContext.state.version, id: deleted.entry.id }));
+    await unchanged(() => context(deleted.transaction.id),[404]);
+    await unchanged(() => post(editBody(deletedContext)),[400,404,409]);
+    assert.deepEqual(await receiptRows(unrelated.entry.id),unrelatedBefore.receipt);
+    assert.deepEqual(await db.prepare('SELECT * FROM treasury_entries WHERE id=?').bind(unrelated.entry.id).first(),unrelatedBefore.entry);
+  });
+});

@@ -1,3 +1,5 @@
+import type { TreasuryEntry, TreasuryState } from './treasury';
+
 export type LedgerClientStatus = 'active' | 'inactive' | 'hold' | 'prospect' | 'shoot';
 export type LedgerSource = 'invoice' | 'transaction' | 'history' | 'inferred-payment';
 export type ClientLedgerProfile = {
@@ -20,6 +22,8 @@ export type ClientLedgerEntry = {
   descriptionVersion?:string;
   descriptionOverride?:boolean;
   defaultDescription?:string;
+  treasuryEntryId?:string;
+  treasuryMonth?:string;
 };
 export type ClientLedgerInvoice = {
   id:number; code:string; clientId:number; date:string; currency:string; totalCents:number;
@@ -36,4 +40,9 @@ export type ClientLedgerState = {
   accounts:ClientLedgerAccount[];entries:ClientLedgerEntry[];openingEntry:ClientLedgerEntry|null;invoices:ClientLedgerInvoice[];plans:ClientLedgerPlan[];
   totals:{openingCents:number;debitCents:number;creditCents:number;balanceCents:number;dueCents:number;advanceCents:number;annualPlanCents:number;selectedPlanCents:number};
   importInfo:{sourceFile:string;importedAt:string;clients:number;rows:number;excludedInvoices:number;notes:string[]}|null;
+};
+export type LedgerTreasuryEditContext = {
+  state: TreasuryState;
+  entry: TreasuryEntry;
+  ledger: {transactionId:number;clientId:number;descriptionVersion:string;description:string|null};
 };

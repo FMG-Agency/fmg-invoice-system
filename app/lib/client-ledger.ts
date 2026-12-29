@@ -113,6 +113,9 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
   const scoped = options.clientOnly === true;
   const scopeArgs = scoped ? [query.clientId] : [];
   await ensureClientLedger();
+  // Client-facing statements never need treasury edit identifiers or setup.
+  const treasuryColumns = scoped ? [] : (await database.prepare('PRAGMA table_info(treasury_entries)').all<{name:string}>()).results.map(column=>column.name);
+  const hasTreasury = ['id','month','client_id','ledger_linked','kind'].every(column=>treasuryColumns.includes(column));
   const results = await database.batch([
     database.prepare(`SELECT c.id,COALESCE(NULLIF(c.company_name,''),c.name) AS name,c.agency_key AS client_agency,c.lifecycle_status AS client_status,
       c.activity AS client_activity,c.start_date AS client_start,c.payment_schedule AS client_schedule,c.monthly_fee AS client_fee,c.contract_status AS client_contract,c.relationship_stage AS client_stage,
@@ -124,21 +127,24 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
     database.prepare(`SELECT * FROM client_ledger_imports ${scoped ? 'WHERE 0' : ''} ORDER BY imported_at DESC,import_key DESC LIMIT 1`),
     database.prepare(`SELECT * FROM client_ledger_descriptions ${scoped ? 'WHERE client_id=?' : ''}`).bind(...scopeArgs),
     database.prepare('SELECT id,name,prefix FROM categories'),
+    database.prepare(hasTreasury ? "SELECT id,month,client_id FROM treasury_entries WHERE ledger_linked=1 AND kind='income'" : 'SELECT NULL AS id,NULL AS month,NULL AS client_id WHERE 0'),
   ]);
-  const [clients, history, transactions, documents, planRows, imports, descriptions, categories] = results.map(result => result.rows as Row[]);
+  const [clients, history, transactions, documents, planRows, imports, descriptions, categories, treasuryEntries] = results.map(result => result.rows as Row[]);
+  const treasurySources = new Map(treasuryEntries.map(row=>[`treasury-payment:${s(row.id)}`,row]));
   const overrides=new Map(descriptions.map(row=>[storedLedgerDescriptionKey(row),row]));
   const categoryLabels=new Map(categories.map(row=>[n(row.id),row]));
   const entries: ClientLedgerEntry[] = history.map(row => ({ ...baseEntry(row, 'history'), date: s(row.date), year: n(row.reporting_year), category: s(row.category), description: s(row.description), debitCents: n(row.debit_cents), creditCents: n(row.credit_cents), sourceLabel: s(row.source_file) ? 'Imported workbook' : 'Opening balance', version: s(row.version), editable: true, isOpening: Boolean(row.is_opening), reference: s(row.reference), paymentMethod: s(row.payment_method), sourceSheet: s(row.source_sheet), sourceRow: row.source_row == null ? null : n(row.source_row) }));
   for (const row of transactions) {
     const type = s(row.type) as NonNullable<ClientLedgerEntry['transactionType']>;
     const treasury = s(row.source_key).startsWith('treasury-payment:');
+    const treasurySource = treasurySources.get(s(row.source_key));
     // A treasury income reversal reduces the credit column while keeping its original
     // refund storage and net balance. Ordinary client refunds remain debit movements.
     const treasurySettlement = treasury && type === 'refund';
     const amount = toCents(row.amount) * n(row.ledger_sign ?? 1);
     const negativeCredit = amount < 0 && ['payment', 'credit'].includes(type);
     const description=s(row.ledger_description) || s(row.notes) || (treasurySettlement ? 'تسوية إيراد سالب من الخزنة' : ({charge: 'Account debit', payment: 'Client payment', credit: 'Credit adjustment', refund: 'Refund to client'})[type]);
-    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement || negativeCredit ? 'تسوية' : ''), description, ...(treasury?resolvedLedgerDescription('transaction',row,description,overrides):{}), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : negativeCredit ? 'تسوية' : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
+    entries.push({ ...baseEntry(row, 'transaction'), documentId: row.document_id == null ? null : n(row.document_id), date: s(row.transaction_date), year: Number(s(row.transaction_date).slice(0, 4)), category: s(row.ledger_category) || (treasurySettlement || negativeCredit ? 'تسوية' : ''), description, ...(treasury?resolvedLedgerDescription('transaction',row,description,overrides):{}), ...(!scoped && treasurySource && n(treasurySource.client_id)===n(row.client_id) ? {treasuryEntryId:s(treasurySource.id),treasuryMonth:s(treasurySource.month)} : {}), debitCents: !treasurySettlement && ['charge', 'refund'].includes(type) ? amount : 0, creditCents: treasurySettlement ? -amount : ['payment', 'credit'].includes(type) ? amount : 0, sourceLabel: treasury ? (treasurySettlement ? 'تسوية' : 'Treasury receipt') : negativeCredit ? 'تسوية' : s(row.source_key).startsWith('invoice-payment:') ? 'Invoice payment' : 'Account movement', version: s(row.ledger_version), editable: !treasury, reference: s(row.reference), paymentMethod: s(row.payment_method), author: s(row.author), transactionType: type });
   }
   const invoices: ClientLedgerInvoice[] = [];
   for (const row of documents) {

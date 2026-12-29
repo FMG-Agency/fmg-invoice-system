@@ -181,6 +181,9 @@
 .rowActions { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .rowActions > button { min-height: 33px; padding: 7px; font-size: 10px; border-radius: 8px; }
 .rowActions > small { white-space: nowrap; }
+.statementTable .rowActions { flex-wrap: wrap; min-width: 145px; }
+.workspace .sourceEditButton { padding: 7px 9px; border-color: color-mix(in srgb, var(--yellow) 35%, var(--line)); background: color-mix(in srgb, var(--yellow) 7%, var(--surface)); color: var(--ink); gap: 6px; white-space: nowrap; }
+.sourceEditButton svg { color: var(--yellow-ink); }
 .sectionHeading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 17px; padding: 24px 20px 20px; }
 .sectionHeading > div:first-child { flex: 1 1 230px; }
 .sectionHeading > div > small { font-size: 9px; letter-spacing: 1.3px; font-weight: 800; }
