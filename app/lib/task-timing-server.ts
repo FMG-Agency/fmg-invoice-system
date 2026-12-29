@@ -9,6 +9,7 @@ import {
 } from "./task-timing";
 
 export class TaskTimingError extends Error {}
+export class TaskTimingPermissionError extends TaskTimingError {}
 
 let presetsReady: Promise<void> | null = null;
 
@@ -45,8 +46,25 @@ export async function resolveTaskSchedule(
   deadlineAt: string,
   input: TaskTiming | undefined,
   existing?: { timingJson: unknown; startAt: string; deadlineAt: string },
+  permissions: { canEditPresetTiming: boolean } = { canEditPresetTiming: false },
 ): Promise<{ timing: TaskTiming; deadlineAt: string }> {
   const previous = parseTaskTiming(existing?.timingJson);
+  // Manual is a task with no saved type, not a client-supplied mode flag.
+  // A saved type remains protected after an administrator overrides its deadline.
+  if (!permissions.canEditPresetTiming && existing && previous.presetId !== null) {
+    const scheduleUnchanged = startAt === existing.startAt && deadlineAt === existing.deadlineAt;
+    const timingUnchanged = input === undefined || (
+      input.presetId === previous.presetId && input.mode === previous.mode
+      && input.durationMinutes === previous.durationMinutes && input.presetName === previous.presetName
+    );
+    if (!scheduleUnchanged || !timingUnchanged) {
+      throw new TaskTimingPermissionError("Only an administrator or Sub Admin can change the timing or type of this scheduled task. Manual tasks can be adjusted by their sender.");
+    }
+    return { timing: previous, deadlineAt: existing.deadlineAt };
+  }
+  if (!permissions.canEditPresetTiming && input?.presetId != null && input.mode !== "duration") {
+    throw new TaskTimingPermissionError("Only an administrator or Sub Admin can override a saved task duration. Choose Manual for a custom deadline.");
+  }
   if (input === undefined) {
     // Old clients still own their explicit deadline and can safely edit old tasks.
     const scheduleUnchanged = existing && startAt === existing.startAt && deadlineAt === existing.deadlineAt;

@@ -5,7 +5,7 @@ import { prepareStandardMonth } from "../../lib/standard-tasks";
 import { ensureClientPortalDatabase } from "../../lib/client-portal";
 import { administratorUserIds, notifyUsers, workflowRecipientUserIds } from "../../lib/notifications";
 import { database } from "../../lib/database";
-import { resolveTaskSchedule, TaskTimingError } from "../../lib/task-timing-server";
+import { resolveTaskSchedule, TaskTimingError, TaskTimingPermissionError } from "../../lib/task-timing-server";
 import {
   cairoLocalEpoch,
   cairoNow,
@@ -36,7 +36,7 @@ function errorResponse(error: unknown) {
   const message = error instanceof z.ZodError
     ? error.issues[0]?.message ?? "Invalid task data."
     : error instanceof Error ? error.message : "Unexpected task error.";
-  return Response.json({ error: message }, { status: error instanceof z.ZodError || error instanceof TaskTimingError ? 400 : 500 });
+  return Response.json({ error: message }, { status: error instanceof TaskTimingPermissionError ? 403 : error instanceof z.ZodError || error instanceof TaskTimingError ? 400 : 500 });
 }
 
 function taskCalendar(request: Request) {
@@ -126,7 +126,8 @@ export async function POST(request: Request) {
       if(!task)return Response.json({error:"Task not found."},{status:404});
       if(!session.isAdmin&&Number(task.created_by_user_id)!==session.userId)return Response.json({error:"Only the task creator or an administrator can edit this task."},{status:403});
       const schedule = await resolveTaskSchedule(payload.data.startAt, payload.data.deadlineAt, payload.data.timing,
-        { timingJson: task.timing_json, startAt: String(task.start_at), deadlineAt: String(task.deadline_at) });
+        { timingJson: task.timing_json, startAt: String(task.start_at), deadlineAt: String(task.deadline_at) },
+        { canEditPresetTiming: session.isAdmin && session.clientId == null && !session.preview });
       payload.data.deadlineAt = schedule.deadlineAt;
       const start=cairoLocalEpoch(payload.data.startAt),end=cairoLocalEpoch(payload.data.deadlineAt);
       if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return Response.json({error:"The deadline must be after the task start time."},{status:400});
@@ -136,15 +137,17 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       if(ids.some(id=>!available.some(a=>a.id===id)))return Response.json({error:"Choose active team members."},{status:400});
       const team=ids.map(id=>{const a=available.find(a=>a.id===id)!;return {id,displayName:a.displayName,roleLabel:a.roleLabel,part:payload.data.assignments.find(p=>p.userId===id)?.part||""};});
 
-      const results=await database.batch([database.prepare(`UPDATE agency_tasks SET creator_approval='',admin_approval='',title=?,details=?,brief=?,task_notes=?,grid_notes=?,references_json=?,grid_cells_json=?,grid_post_notes_json=?,start_at=?,deadline_at=?,assigned_user_id=?,assigned_user_name=?,assigned_user_role=?,assigned_users_json=?,timing_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (?=1 OR created_by_user_id=?)`)
-        .bind(payload.data.title,payload.data.details,payload.data.brief,payload.data.notes,payload.data.gridNotes,JSON.stringify(payload.data.references),JSON.stringify(payload.data.gridCells),JSON.stringify(payload.data.gridCells.map((_,i)=>payload.data.gridPostNotes[i]||"")),payload.data.startAt,payload.data.deadlineAt,team[0].id,team[0].displayName,team[0].roleLabel,JSON.stringify(team),JSON.stringify(schedule.timing),payload.id,session.isAdmin?1:0,session.userId),
+      // Validate the same saved schedule at write time: an administrator may
+      // have changed it while this request was resolving its permitted edits.
+      const results=await database.batch([database.prepare(`UPDATE agency_tasks SET creator_approval='',admin_approval='',title=?,details=?,brief=?,task_notes=?,grid_notes=?,references_json=?,grid_cells_json=?,grid_post_notes_json=?,start_at=?,deadline_at=?,assigned_user_id=?,assigned_user_name=?,assigned_user_role=?,assigned_users_json=?,timing_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (?=1 OR created_by_user_id=?) AND timing_json=? AND start_at=? AND deadline_at=?`)
+        .bind(payload.data.title,payload.data.details,payload.data.brief,payload.data.notes,payload.data.gridNotes,JSON.stringify(payload.data.references),JSON.stringify(payload.data.gridCells),JSON.stringify(payload.data.gridCells.map((_,i)=>payload.data.gridPostNotes[i]||"")),payload.data.startAt,payload.data.deadlineAt,team[0].id,team[0].displayName,team[0].roleLabel,JSON.stringify(team),JSON.stringify(schedule.timing),payload.id,session.isAdmin?1:0,session.userId,task.timing_json,task.start_at,task.deadline_at),
         database.prepare(`UPDATE agency_tasks SET status=CASE WHEN EXISTS (
         SELECT 1 FROM json_each(assigned_users_json) a WHERE NOT EXISTS (
         SELECT 1 FROM task_submissions s WHERE s.task_id=agency_tasks.id AND s.user_id=json_extract(a.value,'$.id')
-        )) THEN 'assigned' ELSE 'submitted' END WHERE id=?`).bind(payload.id)
+        )) THEN 'assigned' ELSE 'submitted' END WHERE id=? AND changes()=1`).bind(payload.id)
       ]);
       const result=results[0];
-      if(!result.rowsAffected)return Response.json({error:"Task no longer available."},{status:409});
+      if(!result.rowsAffected)return Response.json({error:"This task's schedule changed or the task is no longer available. Reload it before saving again."},{status:409});
 
       const targetView = task.plan_slot ? "standard-tasks" : "tasks";
       const affectedUsers = [...new Set([...ids, Number(task.created_by_user_id)])].filter(id => id !== session.userId);
@@ -161,7 +164,8 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
 
     if (payload.action === "create") {
       if (!canCreateTasks(session)) return Response.json({ error: "Only administrators, Operation Managers, and Account Managers can assign tasks." }, { status: 403 });
-      const schedule = await resolveTaskSchedule(payload.data.startAt, payload.data.deadlineAt, payload.data.timing);
+      const schedule = await resolveTaskSchedule(payload.data.startAt, payload.data.deadlineAt, payload.data.timing, undefined,
+        { canEditPresetTiming: session.isAdmin && session.clientId == null && !session.preview });
       payload.data.deadlineAt = schedule.deadlineAt;
       const startEpoch = cairoLocalEpoch(payload.data.startAt);
       const deadlineEpoch = cairoLocalEpoch(payload.data.deadlineAt);

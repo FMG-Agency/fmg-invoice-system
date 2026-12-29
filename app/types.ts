@@ -286,10 +286,11 @@ export type ClientPortalFinancialCurrency = {
 
 export type ClientPortalState = {
   planning?: {
+    canEditPresetTiming: boolean;
     managers?: {id:number; displayName:string}[];
     managerId: number | null;
     designers: {id:number; displayName:string}[];
-    schedules: {slot:string; startAt:string; deadlineAt:string; designerId:number; status:string}[];
+    schedules: {slot:string; startAt:string; deadlineAt:string; designerId:number; status:string; hasPresetTiming:boolean}[];
   };
   viewerMode: "client" | "staff";
   client: Client | null;

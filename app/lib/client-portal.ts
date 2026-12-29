@@ -1,5 +1,6 @@
 import {clientAccess} from './client-access';
 import { ensureTasksDatabase, taskAssignees } from "./tasks";
+import { parseTaskTiming } from "./task-timing";
 import { database } from "./database";
 import { ensureClientAccountsDatabase, getClientAccount } from "./client-accounts";
 import { getClientPortalFinance } from './client-portal-finance';
@@ -149,8 +150,8 @@ export async function getClientPortalState(session: AuthSession, requestedClient
     await ensureTasksDatabase();
     const people = await planningPeople(session);
     const manager = await database.prepare("SELECT manager_id FROM portal_client_managers WHERE client_id=?").bind(clientId).first<{manager_id:number}>();
-    const schedules = await database.prepare("SELECT plan_slot AS slot,start_at AS startAt,deadline_at AS deadlineAt,assigned_user_id AS designerId,status FROM agency_tasks WHERE plan_slot LIKE ?").bind(`${clientId}/${year}/%`).all<NonNullable<ClientPortalState["planning"]>["schedules"][number]>();
-    planning = {managerId:manager?.manager_id ?? null, designers:people.designers, schedules:schedules.results, ...(session.isAdmin ? {managers:people.managers} : {})};
+    const schedules = await database.prepare("SELECT plan_slot AS slot,start_at AS startAt,deadline_at AS deadlineAt,assigned_user_id AS designerId,status,timing_json AS timingJson FROM agency_tasks WHERE plan_slot LIKE ?").bind(`${clientId}/${year}/%`).all<Omit<NonNullable<ClientPortalState["planning"]>["schedules"][number],"hasPresetTiming"> & {timingJson:string}>();
+    planning = {canEditPresetTiming:session.isAdmin && !session.preview, managerId:manager?.manager_id ?? null, designers:people.designers, schedules:schedules.results.map(({timingJson,...schedule})=>({...schedule,hasPresetTiming:parseTaskTiming(timingJson).presetId !== null})), ...(session.isAdmin ? {managers:people.managers} : {})};
   }
   const account = await getClientAccount(clientId);
   if (!account) return { viewerMode: session.clientId === null ? "staff" : "client", client: null, clients, year, years: [currentYear], invoices: [], summaries: [], financials:null, plans: [] };

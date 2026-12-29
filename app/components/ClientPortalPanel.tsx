@@ -282,6 +282,7 @@ function PlanningForm({clientId, year, month, planning, update}: {
   const [detailed,setDetailed]=useState<{startAt:string;deadlineAt:string;designerId:number}|null>(null);
   const [busy,setBusy] = useState(false);
   const schedule = planning.schedules.find(item => item.slot === [clientId,year,month,part].join("/"));
+  const timingLocked = Boolean(schedule?.hasPresetTiming && !planning.canEditPresetTiming);
   async function send(payload:Record<string,unknown>, message:string) {
     setBusy(true);
     try {
@@ -294,14 +295,15 @@ function PlanningForm({clientId, year, month, planning, update}: {
       <option value="">Unassigned</option>{planning.managers.map(person=><option key={person.id} value={person.id}>{person.displayName}</option>)}</select></label>}
     <h3>{monthNames[month-1]} plan schedule</h3>
     <label>Plan part<select value={part} onChange={e=>setPart(Number(e.target.value))}><option value={1}>Part 1</option><option value={2}>Part 2</option></select></label>
-    <form key={part} onSubmit={event=>{
+    {timingLocked && <p className={styles.timingLock}>Only an Admin or Sub Admin can change this saved task&apos;s start and deadline. You can still update its designer and brief.</p>}
+    <form key={[part,schedule?.startAt,schedule?.deadlineAt,schedule?.designerId].join("/")} onSubmit={event=>{
       event.preventDefault();
       const data=new FormData(event.currentTarget);
-      setDetailed({designerId:Number(data.get("designer")),startAt:String(data.get("start")),deadlineAt:String(data.get("deadline"))});
+      setDetailed({designerId:Number(data.get("designer")),startAt:timingLocked ? schedule!.startAt : String(data.get("start")),deadlineAt:timingLocked ? schedule!.deadlineAt : String(data.get("deadline"))});
     }}>
       <label>Graphic designer<select name="designer" required defaultValue={schedule?.designerId ?? ""}><option value="">Choose designer</option>{planning.designers.map(person=><option key={person.id} value={person.id}>{person.displayName}</option>)}</select></label>
-      <label>Start · Cairo<input type="datetime-local" name="start" required defaultValue={schedule?.startAt}/></label>
-      <label>Deadline · Cairo<input type="datetime-local" name="deadline" required defaultValue={schedule?.deadlineAt}/></label>
+      <label>Start · Cairo<input type="datetime-local" name="start" required readOnly={timingLocked} defaultValue={schedule?.startAt}/></label>
+      <label>Deadline · Cairo<input type="datetime-local" name="deadline" required readOnly={timingLocked} defaultValue={schedule?.deadlineAt}/></label>
       <button className="btn btn-primary" disabled={busy || !planning.designers.length || schedule?.status==="submitted"}>{schedule?.status==="submitted"?"Delivered":schedule?"Update task":"Assign plan task"}</button>
     </form>
     {detailed && <TaskWorkspace month={year+"-"+String(month).padStart(2,"0")} showToast={()=>{}} plan={{...detailed,clientId,year,month,part:part as 1|2,title:monthNames[month-1]+" content plan · Part "+part,close:()=>setDetailed(null),save:update}}/>}

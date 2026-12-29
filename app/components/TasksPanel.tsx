@@ -171,8 +171,11 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
         const existing=(result as TasksState).tasks.find(task=>task.planSlot===[plan.clientId,plan.year,plan.month,plan.part].join("/"));
         if(existing) {
           const timing = parseTaskTiming(existing.timing);
-          if (plan.startAt !== existing.startAt.slice(0,16) || plan.deadlineAt !== existing.deadlineAt.slice(0,16)) timing.mode = "manual";
-          openEdit({...existing,timing,startAt:plan.startAt,deadlineAt:plan.deadlineAt,assignedUserId:plan.designerId});
+          const timingLocked = timing.presetId !== null && (result as TasksState).role !== "administrator";
+          const startAt = timingLocked ? existing.startAt : plan.startAt;
+          const deadlineAt = timingLocked ? existing.deadlineAt : plan.deadlineAt;
+          if (!timingLocked && (startAt !== existing.startAt.slice(0,16) || deadlineAt !== existing.deadlineAt.slice(0,16))) timing.mode = "manual";
+          openEdit({...existing,timing,startAt,deadlineAt,assignedUserId:plan.designerId});
         }
       }
       setDailyDate((current) => current || (result as TasksState).currentDate);
@@ -407,7 +410,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
           {[...new Set([draft.assignedUserId,...draft.additionalUserIds])].filter(Boolean).map(userId => <label key={userId}><span>{state.assignees.find(person=>person.id===userId)?.displayName} · Assigned part <small>Optional</small></span><input maxLength={300} placeholder="Design, video, copywriting…" value={draft.assignments.find(item=>item.userId===userId)?.part || ""} onChange={event=>setDraft(current=>({...current,assignments:[...current.assignments.filter(item=>item.userId!==userId),{userId,part:event.target.value}]}))} /></label>)}
           </>
           <label><span>Task title</span><input required minLength={2} maxLength={200} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="Example: September grid – Part 1" /></label>
-          <TaskTimingFields startAt={draft.startAt} deadlineAt={draft.deadlineAt} timing={draft.timing} disabled={saving} onBusyChange={setTimingBusy} onChange={schedule => setDraft(current => ({...current,...schedule}))}/>
+          <TaskTimingFields startAt={draft.startAt} deadlineAt={draft.deadlineAt} timing={draft.timing} existingPreset={Boolean(editing?.timing?.presetId)} disabled={saving} onBusyChange={setTimingBusy} onChange={schedule => setDraft(current => ({...current,...schedule}))}/>
           <label className={styles.wide}><span>Task details</span><textarea required minLength={3} rows={4} value={draft.details} onChange={(event) => setDraft((current) => ({ ...current, details: event.target.value }))} placeholder="Write exactly what needs to be delivered…" /></label>
           <label className={styles.wide}><span>Notes / text <small>Optional</small></span><textarea rows={4} maxLength={10000} value={draft.notes} onChange={event=>setDraft(current=>({...current,notes:event.target.value}))} placeholder="Write any additional text or notes for the team…" /></label>
           <label><span>Brief <small>Optional</small></span><textarea rows={4} value={draft.brief} onChange={(event) => setDraft((current) => ({ ...current, brief: event.target.value }))} placeholder="Objectives, tone, audience, or key message…" /></label>

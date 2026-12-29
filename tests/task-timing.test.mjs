@@ -33,7 +33,7 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     stdin: { contents: `
       export {GET as getPresets,POST as postPreset} from './app/api/task-presets/route';
       export {POST as postTask} from './app/api/tasks/route';
-      export {POST as postPortal} from './app/api/client-portal/route';
+      export {GET as getPortal,POST as postPortal} from './app/api/client-portal/route';
       export {database,closeTestDatabase} from './app/lib/database';
       export {ensureTasksDatabase,getTasksState} from './app/lib/tasks';
       export {prepareStandardMonth} from './app/lib/standard-tasks';
@@ -59,23 +59,57 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     (2,'hana','Hana','Account Manager',0,1,NULL),
     (3,'designer','Designer','Graphic Designer',0,1,NULL),
     (4,'portal','Client Admin','Client Owner',1,1,1),
-    (5,'planner','Planner','Content Creator',0,1,NULL)`).run();
+    (5,'planner','Planner','Content Creator',0,1,NULL),
+    (6,'subadmin','Sub Admin','Sub Admin',1,1,NULL)`).run();
   await app.ensureTasksDatabase();
-  const roles = {1:'Administrator',2:'Account Manager',3:'Graphic Designer',4:'Client Owner',5:'Content Creator'};
+  const roles = {1:'Administrator',2:'Account Manager',3:'Graphic Designer',4:'Client Owner',5:'Content Creator',6:'Sub Admin'};
   const login = (id, permissions=['tasks','client_portal']) => {
-    globalThis.timingSession = id ? {userId:id,username:id===2?'hana':'fixture-'+id,displayName:roles[id],roleLabel:roles[id],isAdmin:[1,4].includes(id),clientId:id===4?1:null,employeeId:null,permissions} : null;
+    globalThis.timingSession = id ? {userId:id,username:id===2?'hana':'fixture-'+id,displayName:roles[id],roleLabel:roles[id],isAdmin:[1,4,6].includes(id),clientId:id===4?1:null,employeeId:null,permissions} : null;
   };
   const request = (url, body) => new Request('https://fixture.invalid'+url, body === undefined ? undefined : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const presets = () => app.getPresets(request('/api/task-presets'));
   const changePreset = body => app.postPreset(request('/api/task-presets',body));
   const changeTask = body => app.postTask(request('/api/tasks',body));
   const changePortal = body => app.postPortal(request('/api/client-portal',body));
+  const portal = () => app.getPortal(request('/api/client-portal?clientId=1&year=2026'));
   const success = async responsePromise => {
     const response = await responsePromise, data = await response.json();
     assert.equal(response.status,200,JSON.stringify(data));
     return data;
   };
   const savedTask = id => db.prepare('SELECT * FROM agency_tasks WHERE id=?').bind(id).first();
+  const forbiddenWithoutChanges = async (submit, message) => {
+    const rows = await db.prepare('SELECT * FROM agency_tasks ORDER BY id').all();
+    const notices = globalThis.timingNotices.length;
+    const response = await submit();
+    assert.equal(response.status,403,message + ': ' + JSON.stringify(await response.json()));
+    assert.deepEqual(await db.prepare('SELECT * FROM agency_tasks ORDER BY id').all(),rows,message);
+    assert.equal(globalThis.timingNotices.length,notices,message);
+  };
+  const conflictAfterConcurrentChange = async (matches, concurrentChange, submit) => {
+    const prototype = Object.getPrototypeOf(db.prepare('SELECT 1'));
+    const first = prototype.first;
+    let intercepted = false, expected;
+    const notices = globalThis.timingNotices.length;
+    prototype.first = async function (...args) {
+      const result = await first.apply(this,args);
+      if (!intercepted && matches(this.sql,this.args)) {
+        intercepted = true;
+        await concurrentChange(result);
+        expected = await db.prepare('SELECT * FROM agency_tasks ORDER BY id').all();
+      }
+      return result;
+    };
+    try {
+      const response = await submit();
+      assert.ok(intercepted,'The route read must be intercepted before writing');
+      assert.equal(response.status,409,JSON.stringify(await response.json()));
+      assert.deepEqual(await db.prepare('SELECT * FROM agency_tasks ORDER BY id').all(),expected,'A stale edit must preserve the concurrent change and task status');
+      assert.equal(globalThis.timingNotices.length,notices,'A rejected stale edit must not send a notification');
+    } finally {
+      prototype.first = first;
+    }
+  };
   let design, plan, custom;
 
   await t.test('continuous minutes cross midnight, months, years and the Cairo daylight-saving change', () => {
@@ -177,6 +211,40 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     assert.ok(globalThis.timingNotices.at(-1).ids.includes(1));
   });
 
+  await t.test('creators can edit the brief but cannot alter or remove existing preset timing', async () => {
+    login(2);
+    const data = {...draft,deadlineAt:'2026-12-30T02:30',timing:originalTiming};
+    const attempts = [
+      ['start', {...data,startAt:'2026-12-29T23:45'}],
+      ['deadline', {...data,deadlineAt:'2026-12-30T04:00'}],
+      ['preset', {...data,timing:timingFor(plan)}],
+      ['duration', {...data,timing:{...originalTiming,durationMinutes:240}}],
+      ['name', {...data,timing:{...originalTiming,presetName:'Manual'}}],
+      ['mode', {...data,timing:{...originalTiming,mode:'manual'}}],
+      ['Manual downgrade', {...data,timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}}],
+      ['omitted timing with changed deadline', {...data,timing:undefined,deadlineAt:'2026-12-30T04:00'}],
+      ['omitted timing with changed start', {...data,timing:undefined,startAt:'2026-12-29T23:45'}],
+    ];
+    for (const [label, value] of attempts) {
+      await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:value}),label);
+    }
+    await forbiddenWithoutChanges(() => changeTask({action:'create',data:{...draft,timing:{...originalTiming,mode:'manual'}}}),'A new preset cannot bypass its duration through manual mode');
+    // Neither a forged role label nor a preview session confers timing privileges.
+    globalThis.timingSession.roleLabel = 'Sub Admin';
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:attempts[0][1]}),'A role label alone cannot grant Sub Admin rights');
+    login(1);
+    globalThis.timingSession.preview = {userId:2};
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:attempts[0][1]}),'Preview mode cannot edit preset timing');
+    login(2);
+    await success(changeTask({action:'update',id:regularId,data:{...data,details:'Updated instructions',brief:'Same protected schedule'}}));
+    assert.equal((await savedTask(regularId)).details,'Updated instructions');
+    await success(changeTask({action:'update',id:regularId,data:{...data,details:'Old client omits timing',timing:undefined}}));
+    const saved = await savedTask(regularId);
+    assert.equal(saved.details,'Old client omits timing');
+    assert.equal(saved.deadline_at,data.deadlineAt);
+    assert.deepEqual(JSON.parse(saved.timing_json),originalTiming);
+  });
+
   await t.test('changing a preset preserves old tasks and saved snapshots until explicitly reapplied', async () => {
     login(1);
     await success(changePreset({action:'update',id:design.id,name:'Design',durationMinutes:240}));
@@ -184,6 +252,10 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     assert.equal((await savedTask(regularId)).deadline_at,'2026-12-30T02:30');
     assert.equal(JSON.parse((await savedTask(regularId)).timing_json).durationMinutes,180);
     login(2);
+    await success(changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:'2026-12-30T02:30',details:'Keep old timing after preset library changes',timing:originalTiming}}));
+    assert.equal(JSON.parse((await savedTask(regularId)).timing_json).durationMinutes,180);
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:'2026-12-30T02:30',timing:{...originalTiming,durationMinutes:240}}}),'Creators cannot reapply a changed preset duration');
+    login(1);
     const startAt = '2026-12-30T10:00';
     let state = await success(changeTask({action:'update',id:regularId,data:{...draft,startAt,deadlineAt:'2026-12-30T10:01',timing:originalTiming}}));
     let task = state.tasks.find(row=>row.id===regularId);
@@ -193,20 +265,49 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     task = state.tasks.find(row=>row.id===regularId);
     assert.equal(task.deadlineAt,'2026-12-30T14:00');
     assert.equal(task.timing.durationMinutes,240);
+    login(2);
     state = await success(changeTask({action:'create',data:{...draft,title:'New preset duration',timing:originalTiming}}));
     assert.equal(state.tasks.find(row=>row.title==='New preset duration').deadlineAt,'2026-12-30T03:30');
   });
 
-  await t.test('manual overrides and legacy task payloads retain their explicit deadlines', async () => {
-    login(2);
+  await t.test('a real Sub Admin can edit preset schedules and explicitly switch to Manual', async () => {
+    login(6);
+    assert.equal((await success(presets())).canManage,true);
+    let state = await success(changeTask({action:'update',id:regularId,data:{...draft,startAt:'2026-12-30T12:00',deadlineAt:'2026-12-30T12:01',timing:timingFor(plan)}}));
+    let task = state.tasks.find(row=>row.id===regularId);
+    assert.equal(task.deadlineAt,'2026-12-30T20:00');
+    assert.equal(task.timing.presetId,plan.id);
+    state = await success(changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:'2026-12-31T15:00',timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}}}));
+    task = state.tasks.find(row=>row.id===regularId);
+    assert.equal(task.deadlineAt,'2026-12-31T15:00');
+    assert.equal(task.timing.presetId,null);
+    // Restore a preset so the following admin override test covers legacy mode=manual metadata.
+    await success(changeTask({action:'update',id:regularId,data:{...draft,timing:timingFor(design)}}));
+  });
+
+  await t.test('admin manual overrides retain their preset protection while genuine Manual tasks remain editable', async () => {
+    login(1);
     let state = await success(changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:'2026-12-31T12:00',timing:{...originalTiming,mode:'manual'}}}));
     const manual = state.tasks.find(row=>row.id===regularId);
     assert.equal(manual.deadlineAt,'2026-12-31T12:00');
     assert.equal(manual.timing.mode,'manual');
+    assert.equal(manual.timing.presetId,design.id);
+    login(2);
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:'2027-01-01T12:00',timing:manual.timing}}),'A manually overridden preset is still protected');
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:manual.deadlineAt,timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}}}),'A creator cannot strip a preset from a manual override');
+    await success(changeTask({action:'update',id:regularId,data:{...draft,deadlineAt:manual.deadlineAt,details:'Brief edit with the original override unchanged',timing:manual.timing}}));
     state = await success(changeTask({action:'create',data:{...draft,title:'Legacy manual task',deadlineAt:'2027-01-02T16:00'}}));
     const legacy = state.tasks.find(row=>row.title==='Legacy manual task');
     assert.equal(legacy.deadlineAt,'2027-01-02T16:00');
     assert.equal(legacy.timing.mode,'manual');
+    // Historical records can have no timing metadata at all.
+    await db.prepare("UPDATE agency_tasks SET timing_json='{}' WHERE id=?").bind(legacy.id).run();
+    await success(changeTask({action:'update',id:legacy.id,data:{...draft,title:legacy.title,startAt:'2027-01-02T11:00',deadlineAt:'2027-01-03T16:00'}}));
+    assert.equal((await savedTask(legacy.id)).deadline_at,'2027-01-03T16:00');
+    state = await success(changeTask({action:'create',data:{...draft,title:'Explicit Manual task',timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}}}));
+    const explicit = state.tasks.find(row=>row.title==='Explicit Manual task');
+    await success(changeTask({action:'update',id:explicit.id,data:{...draft,title:explicit.title,startAt:'2026-12-30T10:00',deadlineAt:'2026-12-30T18:00',timing:explicit.timing}}));
+    assert.equal((await savedTask(explicit.id)).deadline_at,'2026-12-30T18:00');
     const countBefore = (await db.prepare('SELECT COUNT(*) AS n FROM agency_tasks').first()).n;
     assert.equal((await changeTask({action:'create',data:{...draft,timing:{...originalTiming,presetId:999999}}})).status,400);
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM agency_tasks').first()).n,countBefore);
@@ -225,6 +326,23 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     assert.equal(monthly.assigned_user_id,3);
     assert.equal(globalThis.timingNotices.at(-1).data.targetView,'standard-tasks');
     assert.match(globalThis.timingNotices.at(-1).data.message,/2026-12-01 06:30/);
+    const savedData = {...data,deadlineAt:monthly.deadline_at,timing:JSON.parse(monthly.timing_json)};
+    const scheduleBody = value => ({action:'schedule',clientId:1,year:2026,month:11,part:1,designerId:3,startAt:value.startAt,deadlineAt:value.deadlineAt,data:value});
+    for (const [label, value] of [
+      ['monthly start', {...savedData,startAt:'2026-11-30T23:00'}],
+      ['monthly deadline', {...savedData,deadlineAt:'2026-12-01T07:00'}],
+      ['monthly duration', {...savedData,timing:{...savedData.timing,durationMinutes:600}}],
+      ['monthly type', {...savedData,timing:timingFor(design)}],
+      ['monthly manual override', {...savedData,timing:{...savedData.timing,mode:'manual'}}],
+      ['monthly Manual downgrade', {...savedData,timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}}],
+      ['monthly legacy payload', {...savedData,timing:undefined,deadlineAt:'2026-12-01T07:00'}],
+    ]) await forbiddenWithoutChanges(() => changePortal(scheduleBody(value)),label);
+    await forbiddenWithoutChanges(() => changePortal({...scheduleBody(savedData),data:undefined,deadlineAt:'2026-12-01T07:00'}),'The data-less monthly endpoint cannot bypass the timing lock');
+    await forbiddenWithoutChanges(() => changeTask({action:'update',id:monthly.id,data:{...savedData,deadlineAt:'2026-12-01T07:00'}}),'Monthly tasks also stay protected through the normal task endpoint');
+    await forbiddenWithoutChanges(() => changePortal({...scheduleBody({...savedData,timing:{...savedData.timing,mode:'manual'}}),part:2}),'New monthly presets cannot be created in manual override mode');
+    await success(changePortal(scheduleBody({...savedData,details:'Updated monthly instructions',timing:undefined})));
+    assert.equal((await savedTask(monthly.id)).details,'Updated monthly instructions');
+    assert.deepEqual(JSON.parse((await savedTask(monthly.id)).timing_json),JSON.parse(monthly.timing_json));
     login(1);
     await success(changePreset({action:'update',id:plan.id,name:'Plan',durationMinutes:600}));
     const noticesBefore = globalThis.timingNotices.length;
@@ -239,5 +357,92 @@ test('task timing presets calculate Cairo deadlines and keep historical schedule
     assert.equal(repeated.admin_approval,'');
     assert.equal(globalThis.timingNotices.length,noticesBefore+1);
     assert.deepEqual([...new Set(globalThis.timingNotices.at(-1).ids)].sort(),[1,3]);
+  });
+
+  await t.test('monthly Manual schedules remain editable and Admin and Sub Admin can override preset plans', async () => {
+    const monthly = await db.prepare("SELECT * FROM agency_tasks WHERE plan_slot='1/2026/11/1'").first();
+    const scheduleBody = (part, data) => ({action:'schedule',clientId:1,year:2026,month:11,part,designerId:3,startAt:data.startAt,deadlineAt:data.deadlineAt,data});
+    login(2);
+    let data = {...draft,title:'Manual monthly fixture',startAt:'2026-11-20T11:00',deadlineAt:'2026-11-20T12:00',timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}};
+    await success(changePortal(scheduleBody(2,data)));
+    data = {...data,startAt:'2026-11-21T11:00',deadlineAt:'2026-11-21T18:30'};
+    await success(changePortal(scheduleBody(2,data)));
+    assert.equal((await db.prepare("SELECT deadline_at FROM agency_tasks WHERE plan_slot='1/2026/11/2'").first()).deadline_at,data.deadlineAt);
+
+    for (const id of [1,6]) {
+      login(id);
+      data = {...draft,title:'Privileged monthly reschedule',startAt:`2026-11-${id===1?'28':'29'}T10:00`,deadlineAt:'2026-11-30T10:00',timing:JSON.parse(monthly.timing_json)};
+      await success(changePortal(scheduleBody(1,data)));
+      const saved = await savedTask(monthly.id);
+      assert.equal(saved.start_at,data.startAt);
+      assert.equal(saved.deadline_at,app.taskDeadlineFromDuration(data.startAt,480));
+      assert.equal(JSON.parse(saved.timing_json).durationMinutes,480);
+    }
+    login(6);
+    data = {...data,deadlineAt:'2026-11-30T15:45',timing:{mode:'manual',presetId:null,presetName:'',durationMinutes:null}};
+    await success(changePortal(scheduleBody(1,data)));
+    assert.equal((await savedTask(monthly.id)).deadline_at,data.deadlineAt);
+    assert.equal(JSON.parse((await savedTask(monthly.id)).timing_json).presetId,null);
+  });
+
+  await t.test('portal state exposes timing capabilities and distinguishes Manual from protected presets', async () => {
+    for (const [id,canEditPresetTiming] of [[2,false],[1,true],[6,true]]) {
+      login(id);
+      const state = await success(portal());
+      assert.equal(state.planning.canEditPresetTiming,canEditPresetTiming);
+      const schedules = state.planning.schedules;
+      assert.equal(schedules.find(row=>row.slot==='1/2026/12/1').hasPresetTiming,true);
+      assert.equal(schedules.find(row=>row.slot==='1/2026/11/1').hasPresetTiming,false);
+      assert.equal(schedules.find(row=>row.slot==='1/2026/11/2').hasPresetTiming,false);
+      assert.ok(schedules.every(row=>!Object.hasOwn(row,'timingJson')));
+    }
+    login(1);
+    globalThis.timingSession.preview = {userId:2};
+    assert.equal((await success(portal())).planning.canEditPresetTiming,false);
+    // An admin-set manual deadline on a preset is still a protected schedule.
+    await db.prepare("UPDATE agency_tasks SET timing_json=? WHERE plan_slot='1/2026/12/1'").bind(JSON.stringify({...timingFor(plan),mode:'manual'})).run();
+    login(2);
+    assert.equal((await success(portal())).planning.schedules.find(row=>row.slot==='1/2026/12/1').hasPresetTiming,true);
+  });
+
+  await t.test('stale regular and monthly edits cannot overwrite a concurrently protected schedule', async () => {
+    login(2);
+    const regular = await db.prepare("SELECT * FROM agency_tasks WHERE title='Explicit Manual task'").first();
+    const changedTiming = JSON.stringify(timingFor(plan));
+    const protect = id => db.prepare("UPDATE agency_tasks SET timing_json=?,start_at='2026-12-31T10:00',deadline_at='2026-12-31T18:00',status='submitted' WHERE id=?").bind(changedTiming,id).run();
+    await conflictAfterConcurrentChange(
+      (sql,args) => sql.startsWith('SELECT plan_slot,created_by_user_id') && args[0]===regular.id,
+      () => protect(regular.id),
+      () => changeTask({action:'update',id:regular.id,data:{...draft,title:regular.title,startAt:regular.start_at,deadlineAt:'2026-12-30T20:00'}}),
+    );
+
+    const monthly = await db.prepare("SELECT * FROM agency_tasks WHERE plan_slot='1/2026/11/2'").first();
+    const data = {...draft,title:'Stale monthly update',startAt:monthly.start_at,deadlineAt:monthly.deadline_at};
+    const scheduleBody = {action:'schedule',clientId:1,year:2026,month:11,part:2,designerId:3,startAt:data.startAt,deadlineAt:data.deadlineAt,data};
+    const readsSlot = slot => (sql,args) => sql.startsWith('SELECT id,timing_json,start_at,deadline_at FROM agency_tasks WHERE plan_slot=') && args[0]===slot;
+    await conflictAfterConcurrentChange(
+      readsSlot('1/2026/11/2'),
+      () => db.prepare("UPDATE agency_tasks SET timing_json=?,deadline_at='2026-11-21T21:00' WHERE id=?").bind(changedTiming,monthly.id).run(),
+      () => changePortal(scheduleBody),
+    );
+
+    // Two creators racing for the same empty monthly slot must not silently overwrite one another.
+    await conflictAfterConcurrentChange(
+      readsSlot('1/2026/10/1'),
+      async existing => {
+        assert.equal(existing,null);
+        await db.prepare(`INSERT INTO agency_tasks(title,start_at,deadline_at,assigned_user_id,assigned_user_name,created_by_user_id,created_by_name,plan_slot,timing_json)
+          SELECT 'Concurrent plan',start_at,deadline_at,assigned_user_id,assigned_user_name,created_by_user_id,created_by_name,'1/2026/10/1',timing_json FROM agency_tasks WHERE id=?`).bind(monthly.id).run();
+      },
+      () => changePortal({...scheduleBody,month:10,part:1}),
+    );
+
+    // A stale browser must not recreate a plan another user just removed.
+    const deleted = await db.prepare("SELECT * FROM agency_tasks WHERE plan_slot='1/2026/11/1'").first();
+    await conflictAfterConcurrentChange(
+      readsSlot('1/2026/11/1'),
+      () => db.prepare('DELETE FROM agency_tasks WHERE id=?').bind(deleted.id).run(),
+      () => changePortal({...scheduleBody,part:1,startAt:deleted.start_at,deadlineAt:deleted.deadline_at,data:{...data,startAt:deleted.start_at,deadlineAt:deleted.deadline_at}}),
+    );
   });
 });
