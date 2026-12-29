@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FinanceReport } from "../lib/finance-export";
 import styles from "./FinanceExportButton.module.css";
+import { useWorkspaceActive } from "./WorkspacePane";
 
 export function FinanceExportButton({ getReport, disabled = false, label = "تصدير الظاهر", onSuccess }: {
   getReport: () => FinanceReport;
@@ -12,7 +13,9 @@ export function FinanceExportButton({ getReport, disabled = false, label = "تص
   label?: string;
   onSuccess?: (message: string) => void;
 }) {
+  const workspaceActive = useWorkspaceActive();
   const [open, setOpen] = useState(false);
+  const [portalTarget, setPortalTarget] = useState<Element | null>(null);
   const [format, setFormat] = useState<"pdf" | "xlsx" | null>(null);
   const [error, setError] = useState("");
   const [report, setReport] = useState<FinanceReport | null>(null);
@@ -20,7 +23,11 @@ export function FinanceExportButton({ getReport, disabled = false, label = "تص
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const titleId = useId(), descriptionId = useId();
-  useEffect(() => { if (open) dialog.current?.showModal(); }, [open]);
+  useEffect(() => {
+    const element = dialog.current;
+    if (open && workspaceActive) element?.showModal();
+    return () => element?.close();
+  }, [open, workspaceActive]);
 
   function close() {
     if (locked.current) return;
@@ -44,7 +51,7 @@ export function FinanceExportButton({ getReport, disabled = false, label = "تص
 
   return <>
     <button ref={trigger} type="button" className={styles.trigger} disabled={disabled || Boolean(format)} aria-haspopup="dialog" aria-expanded={open}
-      onClick={() => { setReport(getReport()); setError(""); setOpen(true); }}>
+      onClick={event => { setPortalTarget(event.currentTarget.closest('[data-workspace-pane]') ?? document.body); setReport(getReport()); setError(""); setOpen(true); }}>
       <Download size={16} /><span>{label}</span><ChevronDown size={14} />
     </button>
     {open && report && createPortal(<dialog ref={dialog} className={styles.dialog} dir="rtl" aria-labelledby={titleId} aria-describedby={descriptionId}
@@ -67,6 +74,6 @@ export function FinanceExportButton({ getReport, disabled = false, label = "تص
         {error && <p className={styles.error} role="alert">{error}</p>}
       </div>
       <footer>هوية FMG · أسود وأصفر · الأرصدة والفترة موضحة داخل الملف</footer>
-    </dialog>, document.body)}
+    </dialog>, portalTarget ?? document.body)}
   </>;
 }

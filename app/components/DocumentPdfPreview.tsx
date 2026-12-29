@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Download, X } from "lucide-react";
+import { useWorkspaceActive } from "./WorkspacePane";
 
 export function DocumentPdfPreview({ id, code, onClose }: { id: number; code: string; onClose: () => void }) {
+  const workspaceActive = useWorkspaceActive();
+  const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const dialog = dialogRef.current;
     const previousFocus = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
@@ -17,9 +21,9 @@ export function DocumentPdfPreview({ id, code, onClose }: { id: number; code: st
     return () => {
       dialog?.close();
       document.body.style.overflow = previousOverflow;
-      previousFocus?.focus();
+      if (previousFocus?.getClientRects().length) previousFocus.focus();
     };
-  }, []);
+  }, [workspaceActive]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -46,9 +50,9 @@ export function DocumentPdfPreview({ id, code, onClose }: { id: number; code: st
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [id]);
 
-  return <dialog ref={dialogRef} className="document-preview-dialog" aria-labelledby="document-preview-title" onCancel={onClose}>
+  return <dialog ref={dialogRef} className="document-preview-dialog" aria-labelledby={titleId} onCancel={onClose}>
     <header>
-      <div><span>DOCUMENT PREVIEW</span><h2 id="document-preview-title">{code}</h2></div>
+      <div><span>DOCUMENT PREVIEW</span><h2 id={titleId}>{code}</h2></div>
       <div className="document-preview-actions">
         <a className="secondary-button" href={`/api/pdf/${id}?download=1`}><Download size={16} /> Download</a>
         <button className="icon-button" onClick={onClose} aria-label="Close document preview" autoFocus><X size={20} /></button>

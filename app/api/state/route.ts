@@ -472,6 +472,7 @@ export async function POST(request: Request) {
     if (origin && origin!==new URL(request.url).origin) return Response.json({error:"Invalid request origin."},{status:403});
     await ensureDatabase();
     const payload = actionPayload.parse(await request.json());
+    let savedDocumentId: number | undefined;
     const allowed = (permission: AccessPermission) => canAccess(session.permissions, permission, session.isAdmin);
     if (payload.action === "updateSettings" && !session.isAdmin) return accessDenied();
     if (payload.action === "sendInvoiceToLedger" && !session.isAdmin)
@@ -647,12 +648,14 @@ export async function POST(request: Request) {
             update,database.prepare('DELETE FROM client_ledger_guard'),
           ]);
         } else await update.run();
+        savedDocumentId = data.id;
       } else {
         const insert = database.prepare(`INSERT INTO documents (type, company_key, generated_code, client_id, category_id, date, valid_until, prepared_by, currency, project, status, items_json, subtotal, discount, tax, total, payment_terms, notes_exclusions, pdf_key, created_by_user_id, created_by_name)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .bind(data.type, data.companyKey, generatedCode, data.clientId, data.categoryId, data.date, data.validUntil, data.preparedBy, data.currency, data.project, data.status, JSON.stringify(data.items), math.subtotal, data.discount, data.tax, math.total, data.paymentTerms, data.notesExclusions, pdfKey, session.userId, session.displayName || session.username);
         const results = await database.batch([insert]);
-        await notifyDocumentCreated(Number(results[0].lastInsertRowid));
+        savedDocumentId = Number(results[0].lastInsertRowid);
+        await notifyDocumentCreated(savedDocumentId);
       }
     }
 
@@ -682,7 +685,7 @@ export async function POST(request: Request) {
         .bind(values.agencyName, values.defaultCurrency, values.preparedBy, values.defaultPaymentTerms, values.defaultTax, values.phone, values.email, values.address).run();
     }
 
-    return Response.json(filterState(await getState(), session));
+    return Response.json({ ...filterState(await getState(), session), ...(savedDocumentId === undefined ? {} : { savedDocumentId }) });
   } catch (error) {
     return responseError(error);
   }

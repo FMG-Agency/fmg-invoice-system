@@ -19,7 +19,7 @@ export function HorizontalScrollControl() {
     function discover() {
       const next = new Set<Element>();
       regions = [];
-      const page = document.querySelector<HTMLElement>(".page-wrap");
+      const page = document.querySelector<HTMLElement>('[data-workspace-pane]:not([hidden]) .page-wrap') ?? document.querySelector<HTMLElement>(".page-wrap");
       if (page) {
         next.add(page);
         const style = getComputedStyle(page);

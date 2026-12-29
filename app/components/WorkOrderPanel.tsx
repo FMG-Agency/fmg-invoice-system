@@ -30,11 +30,12 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ProductionCatalogOption, ProductionCostOption, ProductionCrewCategory, ProductionOptionType, ProductionState, ProductionWorkOrder, ProductionWorkOrderAddon, ProductionWorkOrderBundle } from "../types";
 import styles from "./WorkOrderPanel.module.css";
 import { cairoToday, canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../lib/work-order-dates";
 import { draftDetailLines, prepareWorkOrderDraft } from "../lib/work-order-draft";
+import { useWorkspaceActive } from "./WorkspacePane";
 
 type AccountDraft = {
   documentType: "media_guide";
@@ -390,6 +391,8 @@ function LinkExistingInvoiceModal({ order, saving, onClose, onLink }: {
   onClose: () => void;
   onLink: (invoiceId: number) => Promise<void>;
 }) {
+  const workspaceActive = useWorkspaceActive();
+  const titleId = useId();
   const [invoices, setInvoices] = useState<ExistingInvoiceOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -414,15 +417,16 @@ function LinkExistingInvoiceModal({ order, saving, onClose, onLink }: {
   }, [order.id, reload]);
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     searchRef.current?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.getClientRects().length) previousFocus.focus();
     };
-  }, []);
+  }, [workspaceActive]);
 
   const search = query.trim().toLowerCase();
   const visibleInvoices = invoices.filter(invoice => !search || [invoice.generatedCode, invoice.project, invoice.categoryName, invoice.date].some(value => value.toLowerCase().includes(search)));
@@ -455,8 +459,8 @@ function LinkExistingInvoiceModal({ order, saving, onClose, onLink }: {
   }
 
   return <div className={styles.modalLayer} role="presentation" onMouseDown={event => event.target === event.currentTarget && !saving && onClose()}>
-    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceLinkModal}`} role="dialog" aria-modal="true" aria-labelledby="link-invoice-title" onKeyDown={dialogKeyDown}>
-      <header><div><span>CONNECT YOUR DOCUMENTS</span><h2 id="link-invoice-title">Link existing invoice</h2><p>{order.code} · {order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
+    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceLinkModal}`} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={dialogKeyDown}>
+      <header><div><span>CONNECT YOUR DOCUMENTS</span><h2 id={titleId}>Link existing invoice</h2><p>{order.code} · {order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
       <form className={styles.invoiceLinkForm} onSubmit={submit}>
         <div className={styles.invoiceLinkHint}><Link2 size={18} /><p>Choose an unlinked invoice for this client. Its number, amount and details stay unchanged.</p></div>
         <label className={styles.invoiceLinkSearch}><Search size={17} /><input ref={searchRef} value={query} onChange={event => setQuery(event.target.value)} disabled={saving} placeholder="Search invoice number or project…" aria-label="Search available invoices" /></label>
@@ -483,21 +487,24 @@ function UnlinkInvoiceModal({ order, saving, onClose, onUnlink }: {
   onClose: () => void;
   onUnlink: () => Promise<void>;
 }) {
+  const workspaceActive = useWorkspaceActive();
+  const titleId = useId(), descriptionId = useId();
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const submittingRef = useRef(false);
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     cancelRef.current?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.getClientRects().length) previousFocus.focus();
     };
-  }, []);
+  }, [workspaceActive]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -520,11 +527,11 @@ function UnlinkInvoiceModal({ order, saving, onClose, onUnlink }: {
   }
 
   return <div className={styles.modalLayer} role="presentation" onMouseDown={event => event.target === event.currentTarget && !saving && !submittingRef.current && onClose()}>
-    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceUnlinkModal}`} role="alertdialog" aria-modal="true" aria-labelledby="unlink-invoice-title" aria-describedby="unlink-invoice-description" onKeyDown={dialogKeyDown}>
-      <header><div><span>UPDATE INVOICE CONNECTION</span><h2 id="unlink-invoice-title">Unlink this invoice?</h2><p>{order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
+    <section ref={dialogRef} className={`${styles.modalCard} ${styles.invoiceUnlinkModal}`} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} onKeyDown={dialogKeyDown}>
+      <header><div><span>UPDATE INVOICE CONNECTION</span><h2 id={titleId}>Unlink this invoice?</h2><p>{order.clientName}</p></div><button type="button" onClick={onClose} disabled={saving} aria-label="Close"><X size={19} /></button></header>
       <form className={styles.invoiceLinkForm} onSubmit={submit}>
         <div className={styles.invoiceUnlinkSummary}><span><small>WORK ORDER</small><strong>{order.code}</strong></span><Unlink2 size={22} /><span><small>LINKED INVOICE</small><strong>{order.draftInvoiceCode || `Invoice #${order.draftInvoiceId}`}</strong></span></div>
-        <p id="unlink-invoice-description" className={styles.invoiceUnlinkDescription}>This removes the connection only. The invoice stays available with the same number, details and payments. You can choose another invoice next.</p>
+        <p id={descriptionId} className={styles.invoiceUnlinkDescription}>This removes the connection only. The invoice stays available with the same number, details and payments. You can choose another invoice next.</p>
         {error && <div className={styles.invoiceLinkError} role="alert"><span>{error}</span></div>}
         <footer><span>No invoice will be deleted.</span><div><button ref={cancelRef} type="button" className="secondary-button" disabled={saving} onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? <><LoaderCircle size={16} className={styles.convertingIcon} /> Unlinking…</> : <><Unlink2 size={16} /> Unlink invoice</>}</button></div></footer>
       </form>
@@ -538,6 +545,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   onWorkspaceChanged?: () => Promise<void>;
   onOpenDraftInvoice?: (invoiceId: number) => void;
 }) {
+  const workspaceActive = useWorkspaceActive();
   const [state, setState] = useState<ProductionState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -583,7 +591,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   }, []);
 
   useEffect(() => {
-    if (!previewOrder) return;
+    if (!previewOrder || !workspaceActive) return;
     const previousOverflow = document.body.style.overflow;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !downloadingPdf) setPreviewOrder(null);
@@ -594,7 +602,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [downloadingPdf, previewOrder]);
+  }, [downloadingPdf, previewOrder, workspaceActive]);
 
   const bundles = useMemo(() => state.catalog.filter((item) => item.kind === "package"), [state.catalog]);
   const addons = useMemo(() => state.catalog.filter((item) => item.kind === "addon"), [state.catalog]);

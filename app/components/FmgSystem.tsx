@@ -51,7 +51,11 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { WorkspaceTabBar } from "./WorkspaceTabBar";
+import { WorkspacePane, captureWorkspaceScroll } from "./WorkspacePane";
+import { AttendanceWorkspace } from "./AttendanceWorkspace";
+import { initialWorkspaceTabs, openWorkspaceTab, selectWorkspaceTab, closeWorkspaceTab, backWorkspaceTab, restrictWorkspaceTabs, type WorkspaceView as View, type WorkspaceTab } from "../lib/workspace-tabs";
 import { useForm } from "react-hook-form";
 import Image from "next/image";
 import { z } from "zod";
@@ -61,7 +65,7 @@ import { canAccess, type AccessPermission } from "../lib/permissions";
 import type { AppState, Category, Client, CompanyKey, DocumentDraft, DocumentRecord, HrState, LineItem, NotificationTargetView, QuotationCatalogItem, Settings } from "../types";
 import { AccessPanel } from "./AccessPanel";
 import { ClientPortalAdmin, ClientPortalShell } from "./ClientPortalPanel";
-import { AttendancePanel, EmployeesPanel, type HrMutation } from "./HrPanels";
+import { EmployeesPanel, type HrMutation } from "./HrPanels";
 import { LoginCredentialsPanel } from "./LoginCredentialsPanel";
 import { NotificationCenter } from "./NotificationCenter";
 import { RequestsPanel } from "./RequestsPanel";
@@ -76,7 +80,6 @@ import { ClientLedgerPanel } from "./ClientLedgerPanel";
 import { AUTO_RELOAD_EVENT, saveReloadView, takeReloadView } from "../lib/auto-reload-resume";
 import { WorkOrderPanel } from "./WorkOrderPanel";
 
-type View = "finance-home" | "client-ledger" | "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
 type Mutation = (body: Record<string, unknown>) => Promise<AppState>;
 const companyNames: Record<CompanyKey, string> = { fmg: "FMG Agency", digital_empire: "The Digital Empire" };
 type AuthState = {
@@ -414,20 +417,33 @@ export function FmgSystem() {
   const [state, setState] = useState<AppState>(emptyState);
   const [hrState, setHrState] = useState<HrState>(emptyHrState);
   const [auth, setAuth] = useState<AuthState>({ ...signedOutAuth, checking: true });
-  const [linkedWorkOrderId, setLinkedWorkOrderId] = useState<number | null>(null);
-  const [view, setView] = useState<View>("home");
+  const [workspace, setWorkspace] = useState(initialWorkspaceTabs);
+  const [dirtyTabs, setDirtyTabs] = useState<Record<string, boolean>>({});
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const activeTab = workspace.tabs.find(tab => tab.id === workspace.activeId) ?? workspace.tabs[0];
+  const view = activeTab.view;
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [desktopMenuClosed, setDesktopMenuClosed] = useState(false);
-  const [viewHistory, setViewHistory] = useState<Array<{ view: View; editing: DocumentRecord | null; companyKey: CompanyKey; orderId: number | null }>>([]);
   const [openNavGroup, setOpenNavGroup] = useState<NavGroupId | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [dark, setDark] = useState(false);
-  const [companyKey, setCompanyKey] = useState<CompanyKey>("fmg");
+  const [preferredCompany, setCompanyKey] = useState<CompanyKey>("fmg");
+  const companyKey = view === "invoice" || view === "quotation" ? activeTab.companyKey : preferredCompany;
   const [toast, setToast] = useState<string | null>(null);
-  const [editingDocument, setEditingDocument] = useState<DocumentRecord | null>(null);
+  const onTabDirty = useCallback((id: string, dirty: boolean) => {
+    setDirtyTabs(current => current[id] === dirty ? current : { ...current, [id]: dirty });
+  }, []);
+
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (Object.values(dirtyTabs).some(Boolean)) { event.preventDefault(); event.returnValue = ""; }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirtyTabs]);
 
   useEffect(() => {
     const storedTheme = localStorage.getItem("fmg-theme");
@@ -447,7 +463,7 @@ export function FmgSystem() {
       else if (nextAuth.authenticated) await loadWorkspace(nextAuth);
       else setLoading(false);
     }).catch((error: Error) => {
-      setAuth(signedOutAuth);
+      resetSession();
       setLoading(false);
       showToast(error.message);
     });
@@ -477,11 +493,11 @@ export function FmgSystem() {
           if (Number.isSafeInteger(documentId) && documentId > 0) void openNotificationTarget(requestedView, documentId);
           else showToast("This document link is invalid.");
         } else {
-          setView(requestedView);
+          chooseView(requestedView);
           setOpenNavGroup(navGroupForView(requestedView));
         }
       } else if (!requestedView && resumedView) {
-        setView(resumedView);
+        chooseView(resumedView);
         setOpenNavGroup(navGroupForView(resumedView));
       }
     }, 0);
@@ -490,10 +506,10 @@ export function FmgSystem() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.authenticated, auth.clientId, auth.permissions, auth.isAdmin, loading]);
 
-  function showToast(message: string) {
+  const showToast = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(null), 3600);
-  }
+  }, []);
 
   function canOpenView(next: View, access = auth) {
     const item = navItems.find((entry) => entry.id === next);
@@ -504,21 +520,55 @@ export function FmgSystem() {
     return item.permission === "users" ? access.isAdmin : canAccess(access.permissions, item.permission, access.isAdmin);
   }
 
-  function chooseView(next: View) {
+  function openPage(next: View, options: { forceNew?: boolean; editing?: DocumentRecord; orderId?: number; company?: CompanyKey } = {}) {
     if (!canOpenView(next)) return showToast("You do not have access to this area.");
-    if (next !== view) rememberCurrentView();
-    setLinkedWorkOrderId(null);
-    if (next !== "invoice" && next !== "quotation") setEditingDocument(null);
-    const group = navGroupForView(next);
-    if (group) setOpenNavGroup(group);
-    setView(next);
+    captureWorkspaceScroll();
+    const candidate: WorkspaceTab = { id: crypto.randomUUID(), view: next, companyKey: options.editing?.companyKey || options.company || preferredCompany, editing: options.editing ?? null, orderId: options.orderId ?? null, generation: 0 };
+    setWorkspace(current => openWorkspaceTab(current, candidate, options.forceNew));
+    setOpenNavGroup(navGroupForView(next));
     setMenuOpen(false);
     setSearchOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function rememberCurrentView() {
-    setViewHistory((history) => [...history.slice(-49), { view, editing: editingDocument, companyKey, orderId: linkedWorkOrderId }]);
+  function chooseView(next: View) { openPage(next); }
+
+  function selectTab(id: string) {
+    const tab = workspace.tabs.find(item => item.id === id);
+    if (!tab || !canOpenView(tab.view)) return;
+    captureWorkspaceScroll();
+    setWorkspace(current => selectWorkspaceTab(current, id));
+    setOpenNavGroup(navGroupForView(tab.view));
+  }
+
+  function closeTab(id: string, saved = false) {
+    const saving = document.getElementById(`workspace-panel-${id}`)?.querySelector('[data-workspace-busy="true"]');
+    if (!saved && (busy || saving)) return showToast("Wait for the current operation to finish before closing this tab.");
+    if (!saved && dirtyTabs[id] && !window.confirm("Close this tab and discard its unsaved changes? Other tabs will stay open.")) return;
+    captureWorkspaceScroll();
+    setWorkspace(current => closeWorkspaceTab(current, id));
+    setDirtyTabs(current => { const next = { ...current }; delete next[id]; return next; });
+  }
+
+  function refreshTab() {
+    if (document.getElementById(`workspace-panel-${activeTab.id}`)?.querySelector('[data-workspace-busy="true"]')) return showToast("Wait for this tab to finish saving before refreshing it.");
+    if (dirtyTabs[activeTab.id] && !window.confirm("Reload this tab and discard its unsaved changes? Other tabs will stay open.")) return;
+    const id = activeTab.id;
+    captureWorkspaceScroll();
+    void loadWorkspace().then(next => {
+      if (!next) return;
+      setWorkspace(current => ({ ...current, tabs: current.tabs.map(tab => tab.id === id ? { ...tab, editing: tab.editing ? next.documents.find(document => document.id === tab.editing?.id) ?? tab.editing : null, generation: tab.generation + 1 } : tab) }));
+      onTabDirty(id, false);
+    });
+  }
+
+  function documentSaved(id: string) {
+    captureWorkspaceScroll();
+    const target: WorkspaceTab = { id: crypto.randomUUID(), view: "data", companyKey: preferredCompany, editing: null, orderId: null, generation: 0 };
+    setWorkspace(current => {
+      const next = closeWorkspaceTab(current, id);
+      return current.activeId === id && canOpenView("data") ? openWorkspaceTab(next, target) : next;
+    });
+    setDirtyTabs(current => { const next = { ...current }; delete next[id]; return next; });
   }
 
   async function openNotificationTarget(target: NotificationTargetView, entityId?: number | null) {
@@ -535,33 +585,19 @@ export function FmgSystem() {
       const document = result.documents.find((item) => item.id === entityId && item.type === target && !item.deletedAt);
       if (!document) return showToast("This document was deleted or is no longer available to your account.");
       setState(result);
-      chooseView(target);
-      setEditingDocument(document);
-      setCompanyKey(document.companyKey || "fmg");
+      openPage(target, { editing: document });
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not open this document.");
     }
   }
 
   function goBack() {
-    const index = viewHistory.findLastIndex((entry) => canOpenView(entry.view));
-    if (index < 0) return;
-    const previous = viewHistory[index];
-    setViewHistory((history) => history.slice(0, index));
-    setView(previous.view);
-    setEditingDocument(previous.editing);
-    setCompanyKey(previous.companyKey);
-    setLinkedWorkOrderId(previous.orderId);
-    setOpenNavGroup(navGroupForView(previous.view));
-    setMenuOpen(false);
-    setSearchOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    captureWorkspaceScroll();
+    setWorkspace(current => backWorkspaceTab(current));
   }
 
   function openLinkedWorkOrder(id: number) {
-    if (!canOpenView("work-order")) return showToast("This account does not have access to work orders.");
-    chooseView("work-order");
-    setLinkedWorkOrderId(id);
+    openPage("work-order", { orderId: id });
   }
 
   function toggleTheme() {
@@ -574,7 +610,7 @@ export function FmgSystem() {
   function switchCompany(next: CompanyKey) {
     setCompanyKey(next);
     localStorage.setItem("fmg-company", next);
-    setEditingDocument(null);
+    if (view === "invoice" || view === "quotation") openPage(view, { company: next });
     showToast(`${companyNames[next]} selected for new documents.`);
   }
 
@@ -589,7 +625,7 @@ export function FmgSystem() {
       const result = await response.json() as AppState | { error?: string; code?: string };
       const hrResult = hrResponse ? await hrResponse.json() as HrState | { error?: string } : emptyHrState;
       if (response.status === 401 || hrResponse?.status === 401) {
-        setAuth(signedOutAuth);
+        resetSession();
         setState(emptyState);
         setHrState(emptyHrState);
         return;
@@ -599,7 +635,9 @@ export function FmgSystem() {
       setState(result as AppState);
       setHrState(loadHrData ? hrResult as HrState : emptyHrState);
       const allowed = navItems.filter((item) => canOpenView(item.id, access));
-      setView((current) => allowed.some((item) => item.id === current) ? current : allowed[0]?.id ?? "dashboard");
+      setWorkspace(current => restrictWorkspaceTabs(current, allowed.map(item => item.id)));
+      setWorkspaceReady(true);
+      return result as AppState;
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not load your workspace");
     } finally {
@@ -607,11 +645,21 @@ export function FmgSystem() {
     }
   }
 
+  function resetSession() {
+    setAuth(signedOutAuth);
+    setWorkspace(initialWorkspaceTabs());
+    setDirtyTabs({});
+    setWorkspaceReady(false);
+  }
+
   async function handleAuthenticated() {
     const response = await fetch("/api/auth", { cache: "no-store" });
     const result = await response.json() as AuthPayload;
     if (!response.ok || !result.authenticated) throw new Error(result.error || "Could not load account access.");
     const nextAuth = authFromPayload(result);
+    setWorkspace(initialWorkspaceTabs());
+    setDirtyTabs({});
+    setWorkspaceReady(false);
     setAuth(nextAuth);
     if (nextAuth.clientId !== null) setLoading(false);
     else await loadWorkspace(nextAuth);
@@ -635,9 +683,10 @@ export function FmgSystem() {
     } finally {
       setState(emptyState);
       setHrState(emptyHrState);
-      setViewHistory([]);
-      setView("home");
-      setAuth(signedOutAuth);
+      setWorkspace(initialWorkspaceTabs());
+      setDirtyTabs({});
+      setWorkspaceReady(false);
+      resetSession();
       setMenuOpen(false);
     }
   }
@@ -648,7 +697,7 @@ export function FmgSystem() {
       const response = await fetch("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const result = await response.json() as AppState | { error?: string };
       if (response.status === 401) {
-        setAuth(signedOutAuth);
+        resetSession();
         setState(emptyState);
         throw new Error("Your session expired. Please sign in again.");
       }
@@ -666,7 +715,7 @@ export function FmgSystem() {
       const response = await fetch("/api/hr", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const result = await response.json() as HrState | { error?: string };
       if (response.status === 401) {
-        setAuth(signedOutAuth);
+        resetSession();
         setState(emptyState);
         setHrState(emptyHrState);
         throw new Error("Your session expired. Please sign in again.");
@@ -704,14 +753,21 @@ export function FmgSystem() {
 
   const accessibleNavItems = navItems.filter((item) => canOpenView(item.id)).map(item=>item.id==="data" && hasOwnQuotationAccess(auth)?{...item,label:"My Quotations",eyebrow:"Created by me"}:item);
   const accessibleNavIds = new Set(accessibleNavItems.map((item) => item.id));
-  const copy = viewCopy[view];
+  function tabLabel(tab: WorkspaceTab) {
+    if (tab.editing) return tab.editing.generatedCode;
+    if (tab.orderId) return `Work order #${tab.orderId}`;
+    const base = tab.view === "finance-home" ? "Finance Home" : accessibleNavItems.find(item => item.id === tab.view)?.label || tab.view;
+    const siblings = workspace.tabs.filter(item => item.view === tab.view && !item.editing && !item.orderId);
+    return siblings.length > 1 ? `${base} · ${siblings.findIndex(item => item.id === tab.id) + 1}` : base;
+  }
 
-  if (auth.checking || (auth.authenticated && loading)) return <div className="app-loader" data-auto-reload-blocked="true"><Image src="/fmg-logo-light.png" alt="FMG Agency" width={380} height={130} unoptimized /><span /><p>Preparing your agency workspace…</p></div>;
+
+  if (auth.checking || (auth.authenticated && loading && !workspaceReady)) return <div className="app-loader" data-auto-reload-blocked="true"><Image src="/fmg-logo-light.png" alt="FMG Agency" width={380} height={130} unoptimized /><span /><p>Preparing your agency workspace…</p></div>;
   if (!auth.authenticated) return <>{auth.preview&&<AccountViewBanner name="Unavailable account"/>}<AuthScreen setupRequired={auth.setupRequired} onAuthenticated={handleAuthenticated} /></>;
   if (auth.clientId !== null) return <>{auth.preview&&<AccountViewBanner name={auth.displayName||auth.username}/>}<ReadingSize key={auth.userId} userId={auth.userId} /><ClientPortalShell roleLabel={auth.roleLabel} userId={auth.userId} displayName={auth.displayName || auth.username} dark={dark} onToggleTheme={toggleTheme} onLogout={logout} showToast={showToast} />{toast && <div className="toast" role="status">{toast}</div>}</>;
 
   return (
-    <div className={cx("app-shell", desktopMenuClosed && "desktop-menu-closed")} dir="ltr" data-auto-reload-blocked={busy || loading ? "true" : undefined}>
+    <div className={cx("app-shell", desktopMenuClosed && "desktop-menu-closed")} dir="ltr" data-auto-reload-blocked={busy || loading || workspace.tabs.length > 1 || Object.values(dirtyTabs).some(Boolean) ? "true" : undefined}>
       {auth.preview&&<AccountViewBanner name={auth.displayName||auth.username}/>}
       <ReadingSize key={auth.userId} userId={auth.userId} />
       <aside id="workspace-sidebar" className={cx("sidebar", menuOpen && "sidebar-open")} dir="ltr">
@@ -761,7 +817,7 @@ export function FmgSystem() {
             </div>}
           </div>
           <div className="top-actions">
-            <button type="button" className="icon-button" disabled={busy || loading} title="Refresh workspace" aria-label="Refresh workspace" onClick={() => { if (window.confirm("Refresh this screen? Any unsaved changes will be discarded.")) void loadWorkspace(); }}><RefreshCw size={18} /></button>
+            <button type="button" className="icon-button" disabled={busy || loading} title="Refresh current tab" aria-label="Refresh current tab" onClick={refreshTab}><RefreshCw size={18} /></button>
             <button className="icon-button theme-toggle" onClick={toggleTheme} aria-label="Toggle theme">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
             <NotificationCenter onNavigate={(target, entityId) => void openNotificationTarget(target, entityId)} showToast={showToast} />
             <div className="top-avatar">{initials(auth.displayName || auth.username)}</div>
@@ -770,8 +826,18 @@ export function FmgSystem() {
           <button className="menu-button" aria-expanded={menuOpen} aria-controls="workspace-sidebar" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={21} /></button>
         </header>
 
-        <div className="page-wrap">
-          <button className="workspace-back secondary-button" onClick={goBack} disabled={!viewHistory.some((entry) => canOpenView(entry.view))} title="Return to the previous section"><ArrowLeft size={17} /> Back</button>
+        <WorkspaceTabBar tabs={workspace.tabs.filter(tab => canOpenView(tab.view)).map(tab => ({
+          id: tab.id, label: tabLabel(tab),
+          subtitle: tab.view === "invoice" || tab.view === "quotation" ? companyNames[tab.companyKey] : undefined,
+          icon: navItems.find(item => item.id === tab.view)?.icon, dirty: dirtyTabs[tab.id],
+        }))} activeId={workspace.activeId} onSelect={selectTab} onClose={closeTab}
+          choices={accessibleNavItems.map(item => ({ id: item.id, label: item.id === "finance-home" ? "Finance Home" : item.label, icon: item.icon }))}
+          onNew={next => openPage(next as View, { forceNew: true })} />
+        {workspace.tabs.filter(tab => canOpenView(tab.view)).map(tab => {
+          const view = tab.view, copy = viewCopy[view];
+          return <WorkspacePane key={tab.id} id={tab.id} active={tab.id === workspace.activeId} onDirtyChange={onTabDirty}>
+          <div className="page-wrap" key={tab.generation}>
+          <button className="workspace-back secondary-button" onClick={goBack} disabled={!workspace.history.some(id => id !== workspace.activeId && workspace.tabs.some(item => item.id === id))} title="Return to the previous section"><ArrowLeft size={17} /> Back</button>
           <div className="page-heading">
             <div><span className="eyebrow">{copy.eyebrow}</span><h1>{copy.title}</h1><p>{copy.description}</p></div>
             {view === "dashboard" && (canOpenView("invoice") || canOpenView("quotation")) && <button className="primary-button" onClick={() => chooseView(canOpenView("invoice") ? "invoice" : "quotation")}><Plus size={17} /> Create document</button>}
@@ -787,33 +853,28 @@ export function FmgSystem() {
           {view === "client-portal-admin" && <ClientPortalAdmin showToast={showToast} />}
           {view === "manual-requests" && <ManualRequestsPanel employees={hrState.employees} onSaved={async () => { await loadHr(hrState.month); }} />}
           {view === "employees" && <EmployeesPanel state={hrState} mutate={mutateHr} busy={busy} showToast={showToast} />}
-          {view === "attendance" && <AttendancePanel isAdmin={auth.isAdmin} state={hrState} mutate={mutateHr} busy={busy} onMonthChange={loadHr} onStateChange={setHrState} showToast={showToast} />}
+          {view === "attendance" && <AttendanceWorkspace isAdmin={auth.isAdmin} initialState={hrState} showToast={showToast} onUnauthorized={resetSession} />}
           {view === "requests" && <RequestsPanel showToast={showToast} />}
           {view === "categories" && <CategoriesPanel categories={state.categories} mutate={mutate} busy={busy} showToast={showToast} />}
           {view === "media-guide" && <section className="panel catalog-page-panel"><QuotationCatalog catalog={state.quotationCatalog} mutate={mutate} busy={busy} showToast={showToast} /></section>}
           {view === "production-directory" && <ProductionDirectoryPanel showToast={showToast} />}
-          {view === "work-order" && <WorkOrderPanel initialOrderId={linkedWorkOrderId} showToast={showToast} onWorkspaceChanged={() => loadWorkspace(auth)} onOpenDraftInvoice={(invoiceId) => {
+          {view === "work-order" && <WorkOrderPanel initialOrderId={tab.orderId} showToast={showToast} onWorkspaceChanged={async () => { await loadWorkspace(auth); }} onOpenDraftInvoice={(invoiceId) => {
             const invoice = state.documents.find((document) => document.id === invoiceId);
             if (!invoice) return showToast("Reload the workspace to open this Draft invoice.");
             if (!canOpenView("invoice")) return showToast("This account does not have access to invoices.");
-            rememberCurrentView();
-            setEditingDocument(invoice);
-            setCompanyKey(invoice.companyKey || "fmg");
-            setView("invoice");
+            openPage("invoice", { editing: invoice });
           }} />}
-          {(view === "invoice" || view === "quotation") && <DocumentEditor openWorkOrder={openLinkedWorkOrder} key={`${view}-${editingDocument?.id ?? companyKey}`} type={view} companyKey={companyKey} state={state} mutate={mutate} busy={busy} editing={editingDocument} onDone={() => { setEditingDocument(null); chooseView("data"); }} showToast={showToast} />}
+          {(view === "invoice" || view === "quotation") && <DocumentEditor openWorkOrder={openLinkedWorkOrder} type={view} companyKey={tab.companyKey} state={state} mutate={mutate} busy={busy} editing={tab.editing} onDone={() => documentSaved(tab.id)} onDirtyChange={dirty => onTabDirty(tab.id, dirty)} showToast={showToast} />}
           {view === "data" && <DataPanel canSendInvoices={auth.isAdmin && !auth.preview} canConvert={canOpenView("invoice")} openWorkOrder={openLinkedWorkOrder} state={state} mutate={mutate} busy={busy} showToast={showToast} editDocument={(document) => {
             if (!canOpenView(document.type)) return showToast(`This account cannot edit ${document.type === "invoice" ? "invoices" : "quotations"}.`);
-            rememberCurrentView();
-            setEditingDocument(document);
-            setCompanyKey(document.companyKey || "fmg");
-            setView(document.type);
+            openPage(document.type, { editing: document });
           }} />}
           {view === "settings" && (auth.isAdmin
             ? <SettingsPanel settings={state.settings} mutate={mutate} busy={busy} showToast={showToast} authUsername={auth.username} onCredentialsChanged={(username) => setAuth((current) => ({ ...current, username }))} />
             : <div className="settings-stack"><LoginCredentialsPanel key={auth.username} username={auth.username} onChanged={(username) => setAuth((current) => ({ ...current, username }))} /></div>)}
           {view === "users" && auth.isAdmin && <><section className="panel website-control"><span className="website-control-icon"><Building2 size={25}/></span><div className="website-control-copy"><span className="eyebrow">WEBSITE MANAGEMENT</span><h2>FMG website</h2><p>Open the existing website dashboard. Its own sign-in still applies.</p></div><a className="primary-button" href="https://fmg-control.vercel.app/" target="_blank" rel="noopener noreferrer">Manage fmg-adv.com ↗</a></section><AccessPanel showToast={showToast} /></>}
-        </div>
+          </div></WorkspacePane>;
+        })}
       </main>
 
       <nav className="mobile-nav" aria-label="Mobile navigation">
@@ -1019,11 +1080,14 @@ function QuotationCatalog({ catalog, mutate, busy, showToast, onAdd }: { catalog
   </>;
 }
 
-function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone, showToast, openWorkOrder }: { openWorkOrder: (id: number) => void; type: "invoice" | "quotation"; companyKey: CompanyKey; state: AppState; mutate: Mutation; busy: boolean; editing: DocumentRecord | null; onDone: () => void; showToast: (message: string) => void }) {
+function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone, onDirtyChange, showToast, openWorkOrder }: { onDirtyChange: (dirty: boolean) => void; openWorkOrder: (id: number) => void; type: "invoice" | "quotation"; companyKey: CompanyKey; state: AppState; mutate: Mutation; busy: boolean; editing: DocumentRecord | null; onDone: () => void; showToast: (message: string) => void }) {
+  const previewId = useId();
   const [previewVisible, setPreviewVisible] = useState(true);
   const [draft, setDraft] = useState<DocumentDraft>(() => editing && editing.type === type
     ? { id: editing.id, generatedCode: editing.generatedCode, type: editing.type, companyKey: editing.companyKey || "fmg", clientId: editing.clientId, categoryId: editing.categoryId, date: editing.date, validUntil: editing.validUntil, preparedBy: editing.preparedBy, currency: editing.currency, project: editing.project, status: editing.status, items: editing.items.map((item) => normalizedItem({ ...item, id: item.id || crypto.randomUUID() })), discount: editing.discount, tax: editing.tax, paymentTerms: editing.paymentTerms, notesExclusions: editing.notesExclusions }
     : draftFor(type, state.settings, companyKey));
+  const [initialDraft] = useState(() => JSON.stringify(draft));
+  useEffect(() => { onDirtyChange(JSON.stringify(draft) !== initialDraft); }, [draft, initialDraft, onDirtyChange]);
   const [generating, setGenerating] = useState(false);
   const client = state.clients.find((record) => record.id === draft.clientId);
   const category = state.categories.find((record) => record.id === draft.categoryId);
@@ -1036,7 +1100,7 @@ function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone
   const subtotal = draft.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unitPrice || 0), 0);
   const rawTotal = subtotal - Number(draft.discount || 0) + Number(draft.tax || 0);
   const total = type === "invoice" ? rawTotal : Math.max(0, rawTotal);
-  const provisionalCode = editing?.generatedCode || (client && category ? `${(client.companyName || client.name).trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, "-").replace(/^-|-$/g, "")}-${type === "quotation" ? "Q" : ""}${category.prefix}${String((type === "quotation" ? category.quotationCounter || 0 : category.counter) + 1).padStart(4, "0")}` : "Select client + category");
+  const provisionalCode = draft.generatedCode || editing?.generatedCode || (client && category ? `${(client.companyName || client.name).trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g, "-").replace(/^-|-$/g, "")}-${type === "quotation" ? "Q" : ""}${category.prefix}${String((type === "quotation" ? category.quotationCounter || 0 : category.counter) + 1).padStart(4, "0")}` : "Select client + category");
   function patchDraft<Key extends keyof DocumentDraft>(key: Key, value: DocumentDraft[Key]) { setDraft((current) => ({ ...current, [key]: value })); }
   function catalogLineItem(item: QuotationCatalogItem, date: string): LineItem {
     return {
@@ -1083,10 +1147,12 @@ function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone
     setGenerating(true);
     try {
       const firstPdf = await generateDocumentPdf(draft, client, category, provisionalCode);
-      const priorIds = new Set(state.documents.map((document) => document.id));
       let next = await mutate({ action: "saveDocument", data: { ...draft, pdfBase64: pdfDataUri(firstPdf) } });
-      let saved = draft.id ? next.documents.find((document) => document.id === draft.id) : next.documents.find((document) => !priorIds.has(document.id));
-      if (!saved) throw new Error("The document was saved but could not be reloaded.");
+      const savedId = next.savedDocumentId ?? draft.id;
+      let saved = next.documents.find((document) => document.id === savedId && document.type === type);
+      if (!saved) throw new Error("The document was saved but its exact ID could not be confirmed. Check All Data before trying again.");
+      const persistedId = saved.id, persistedCode = saved.generatedCode;
+      setDraft(current => ({ ...current, id: persistedId, generatedCode: persistedCode }));
       let finalPdf = firstPdf;
       if (saved.generatedCode !== provisionalCode) {
         finalPdf = await generateDocumentPdf({ ...draft, id: saved.id, generatedCode: saved.generatedCode }, client, category, saved.generatedCode);
@@ -1099,9 +1165,9 @@ function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone
     } catch (error) { showToast(error instanceof Error ? error.message : "Could not generate the PDF"); } finally { setGenerating(false); }
   }
   if (!state.clients.length) return <EmptyPanel icon={UsersRound} title="Add a client before creating a document" body="Client information is never typed twice. Add the client to your directory first, then return here." />;
-  return <div className={cx("editor-layout", !previewVisible && "preview-hidden")}>
+  return <div className={cx("editor-layout", !previewVisible && "preview-hidden")} data-workspace-busy={generating ? "true" : undefined}>
     <section className="panel editor-panel">
-      <div className="editor-preview-controls"><button type="button" className="secondary-button" onClick={() => setPreviewVisible((visible) => !visible)} aria-expanded={previewVisible} aria-controls="document-live-preview">{previewVisible ? <EyeOff size={16} /> : <Eye size={16} />}{previewVisible ? "Hide live preview" : "Show live preview"}</button></div>
+      <div className="editor-preview-controls"><button type="button" className="secondary-button" onClick={() => setPreviewVisible((visible) => !visible)} aria-expanded={previewVisible} aria-controls={previewId}>{previewVisible ? <EyeOff size={16} /> : <Eye size={16} />}{previewVisible ? "Hide live preview" : "Show live preview"}</button></div>
       <div className={cx("document-brand-banner", draft.companyKey === "digital_empire" && "digital-empire")}><Image src={draft.companyKey === "digital_empire" ? "/digital-empire-logo.png" : "/fmg-logo-dark.png"} alt={companyNames[draft.companyKey]} width={380} height={130} unoptimized /><div><span>Issuing company</span><strong>{companyNames[draft.companyKey]}</strong></div></div>
       {editing && <div className="editing-banner"><FilePenLine size={17} /><span>You are editing <strong>{editing.generatedCode}</strong>. Its permanent code will not change.</span></div>}
       {editing && <div className="document-origin"><span>Created by <strong>{editing.createdByName || "Not recorded"}</strong>{editing.productionWorkOrderId ? " · From work-order approval" : ""}</span>{editing.productionWorkOrderId && <button className="secondary-button" onClick={() => openWorkOrder(editing.productionWorkOrderId!)}><ClipboardList size={16} /> WO-{String(editing.productionWorkOrderId).padStart(4, "0")}</button>}</div>}
@@ -1117,7 +1183,7 @@ function DocumentEditor({ type, companyKey, state, mutate, busy, editing, onDone
       {type === "invoice" && <div className="invoice-account-note"><CircleDollarSign size={19} aria-hidden="true" /><div><strong>{editing?.ledgerPosted ? "Already in the client account" : "Send to the client account when ready"}</strong><p>{editing?.ledgerPosted ? "Saved edits update this invoice’s existing account entry." : "Save the invoice. An administrator can then use Send To in All Data to add it as a debit. Record payments in Treasury or Client Accounts."}</p></div></div>}
       <div className="editor-actions"><span><Clock3 size={15} /> Code: <strong>{provisionalCode}</strong></span><button className="primary-button generate-button" onClick={submit} disabled={busy || generating}><Printer size={17} /> {generating ? "Generating PDF…" : editing ? "Update & download PDF" : `Generate ${type} PDF`}</button></div>
     </section>
-    {previewVisible && <aside id="document-live-preview" className="preview-panel"><div className="preview-toolbar"><span><Eye size={16} /> Live preview</span><span>A4</span></div><DocumentPreview draft={draft} client={client} category={category} code={provisionalCode} /></aside>}
+    {previewVisible && <aside id={previewId} className="preview-panel"><div className="preview-toolbar"><span><Eye size={16} /> Live preview</span><span>A4</span></div><DocumentPreview draft={draft} client={client} category={category} code={provisionalCode} /></aside>}
   </div>;
 }
 

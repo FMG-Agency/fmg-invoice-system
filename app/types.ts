@@ -138,6 +138,8 @@ export type Settings = {
 };
 
 export type AppState = {
+  /** Exact document affected by this save response; absent on normal reads. */
+  savedDocumentId?: number;
   deletedDocuments?: DocumentRecord[];
   clients: Client[];
   categories: Category[];

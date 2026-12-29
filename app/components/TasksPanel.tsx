@@ -18,7 +18,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientPortalState, AgencyTask, TaskGridCell, TaskReference, TasksState } from "../types";
 import styles from "./TasksPanel.module.css";
 
@@ -130,6 +130,7 @@ export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToa
 }
 
 export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const endpoint=month?"/api/tasks?month="+month+(combined?"&view=all":""):"/api/tasks";
   const [state, setState] = useState<TasksState>(emptyState);
   const [loading, setLoading] = useState(true);
@@ -294,11 +295,11 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
     });
   }
 
-  return <div className={styles.workspace}>
+  return <div ref={workspaceRef} className={styles.workspace}>
     {!plan && <>
     {month && !combined ? <PlanCalendar month={month} tasks={state.tasks} loading={loading} onOpen={id=>{
       setScope("all");setExpanded(current=>new Set(current).add(id));
-      requestAnimationFrame(()=>document.getElementById("task-"+id)?.scrollIntoView({block:"center",behavior:"smooth"}));
+      requestAnimationFrame(()=>workspaceRef.current?.querySelector(`[id="task-${id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));
     }}/> : <section className={styles.hero}>
       <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>This month’s tasks, in one place.</h2><p>Assign detailed work, keep every reference together, and measure delivery against the exact deadline.</p></div>
       {state.canCreate && <div className={styles.assignActions}><button type="button" className={styles.createButton} onClick={openCreate}><Plus size={17} /> Assign a task</button><button type="button" className={styles.createButton} onClick={()=>setPlanOpen(true)}><CalendarDays size={17}/> Assign plan task</button></div>}
@@ -315,7 +316,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
       <div className={styles.dailySummary}><span><strong>{dailyTasks.length}</strong> tasks</span><span><strong>{dailyTasks.filter((task) => task.status === "submitted").length}</strong> submitted</span><span><strong>{dailyTasks.filter((task) => task.status === "assigned").length}</strong> not submitted</span><span><strong>{dailyTasks.filter((task) => task.liveLateMinutes > 0 && task.status === "assigned").length}</strong> overdue</span></div>
       {dailyGroups.length ? <div className={styles.dailyGroups}>{dailyGroups.map(([userId, group]) => <article key={userId} className={styles.dailyPerson}>
         <header><span className={styles.personAvatar}>{group.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><div><h3>{group.name}</h3><p>{group.role}</p></div><strong>{group.tasks.filter((task) => task.status === "submitted").length}/{group.tasks.length} delivered</strong></header>
-        <div>{group.tasks.map((task) => <button key={task.id} type="button" onClick={() => { toggleTask(task.id); document.getElementById(`task-${task.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }}><span className={task.status === "submitted" ? styles.doneDot : task.liveLateMinutes ? styles.lateDot : styles.openDot} /><span><strong>{task.title}</strong><small>{timeOnly(task.startAt)} → {timeOnly(task.deadlineAt)}</small></span><em className={task.status === "submitted" ? styles.doneText : task.liveLateMinutes ? styles.lateText : styles.openText}>{statusCopy(task)}</em></button>)}</div>
+        <div>{group.tasks.map((task) => <button key={task.id} type="button" onClick={() => { toggleTask(task.id); workspaceRef.current?.querySelector(`[id="task-${task.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }}><span className={task.status === "submitted" ? styles.doneDot : task.liveLateMinutes ? styles.lateDot : styles.openDot} /><span><strong>{task.title}</strong><small>{timeOnly(task.startAt)} → {timeOnly(task.deadlineAt)}</small></span><em className={task.status === "submitted" ? styles.doneText : task.liveLateMinutes ? styles.lateText : styles.openText}>{statusCopy(task)}</em></button>)}</div>
       </article>)}</div> : <div className={styles.emptyDaily}><CalendarDays size={28} /><strong>No tasks scheduled for this selection.</strong><span>Choose another day or employee, or assign a new task.</span></div>}
     </section>}
 
