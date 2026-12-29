@@ -47,6 +47,39 @@ test('Excel export preserves visible data types, prices, Arabic, and literal for
  assert.equal(sheet.getCell('G6').value,28499.75);
 });
 
+test('Excel row heights preserve every explicit and wrapped line in statements and merged sections',async()=>{
+ const longDescription='A'.repeat(30)+'\n\nLAST-LINE';
+ const sectionDescription='B'.repeat(50)+'\r\n\r\nSECTION-LAST';
+ const source={title:'Multiline statement',filename:'FMG-Multiline',currency:'EGP',columns:[
+  {key:'category',label:'التصنيف / المصدر',width:1},{key:'description',label:'البيان',width:1.5},
+  {key:'credit',label:'دائن',type:'money',width:1},{key:'balance',label:'الرصيد',type:'money',width:1},
+ ],rows:[
+  {category:'MG\nInvoice',description:'Short',credit:1234.56,balance:-50.25},
+  {category:'Monthly\nTreasury receipt',description:longDescription,credit:-50.25,balance:1284.81},
+ ],sections:[{title:'Method balances',columns:[{key:'description',label:'طريقة السداد'},{key:'amount',label:'الرصيد',type:'money'}],rows:[
+  {description:'Method\nSource',amount:1234.56},{description:sectionDescription,amount:-50.25},
+ ],totals:{description:'Total\nAll methods\nFINAL',amount:1184.31}}]};
+ const workbook=await createFinanceWorkbook(source);
+ const bytes=await workbook.xlsx.writeBuffer();
+ await writeFile('work/finance-multiline-review.xlsx',bytes);
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(bytes);
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.getCell('A7').value,'MG\nInvoice');
+ assert.equal(sheet.getCell('B8').value,longDescription,'Final description line and the intentional blank line survive serialization');
+ assert.ok(sheet.getRow(7).height>=39,'Both the category and source line have their own 15pt line plus padding');
+ assert.ok(sheet.getRow(8).height>=69,'Two wrapped lines, a blank line and the final line all fit, rather than only the longest segment');
+ assert.equal(sheet.getCell('A13').value,'Method\nSource');
+ assert.equal(sheet.getCell('A14').value,sectionDescription.replace(/\r\n/g,'\n'),'Excel normalizes Windows line endings without dropping blank or final lines');
+ assert.equal(sheet.getCell('B14').isMerged,true,'Section rows use combined column widths');
+ assert.ok(sheet.getRow(13).height>=39,'Merged sections also allocate space for both explicit lines');
+ assert.ok(sheet.getRow(14).height>=69,'Merged sections fit all wrapped and empty lines, including the final line');
+ assert.ok(sheet.getRow(15).height>=54,'The same multiline sizing applies to section totals');
+ for(const [address,value] of [['C7',1234.56],['D7',-50.25],['C8',-50.25],['D8',1284.81],['C13',1234.56],['C14',-50.25],['C15',1184.31]]){
+  assert.equal(sheet.getCell(address).value,value);assert.equal(sheet.getCell(address).type,ExcelJS.ValueType.Number);
+  assert.match(sheet.getCell(address).numFmt,/#,##0\.00/);
+ }
+});
+
 test('PDF creates a readable branded Arabic report, and exports only provided rows',async()=>{
  const doc=await createFinancePdf(report,assets);
  assert.equal(doc.getNumberOfPages(),1);

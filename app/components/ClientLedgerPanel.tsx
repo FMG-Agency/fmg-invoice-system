@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDownLeft, ArrowUpRight, ArrowRight, Building2, CalendarDays, CheckCircle2, ChevronLeft, CircleDollarSign, FileText, History, Info, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, Wallet, X } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ClientLedgerAccount, ClientLedgerEntry, ClientLedgerInvoice, ClientLedgerPlan, ClientLedgerState, LedgerClientStatus } from "../lib/client-ledger-types";
 import styles from "./ClientLedgerPanel.module.css";
 import { FinanceExportButton } from "./FinanceExportButton";
@@ -98,16 +98,20 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
   const currentQuery = useRef(query);
   const loading = loadedRequest !== `${query}:${reload}`;
   const modalOpen = Boolean(profile || transaction || history || opening || plan || descriptionDraft || treasuryEntry);
+  const applyLedgerState = useCallback((result: ClientLedgerState) => {
+    setState(result);
+    setEntryCategory(current => current === "all" || result.entries.some(entry => entry.category === current) ? current : "all");
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController(); currentQuery.current = query;
     fetch("/api/client-ledger?" + query, { signal: controller.signal, cache: "no-store" }).then(async response => {
       const result = await response.json() as ClientLedgerState & { error?: string };
       if (!response.ok) throw new Error(result.error || "تعذر تحميل حسابات العملاء.");
-      if (!controller.signal.aborted) { setState(result); setError(""); }
+      if (!controller.signal.aborted) { applyLedgerState(result); setError(""); }
     }).catch(reason => { if (!controller.signal.aborted) { setError(reason instanceof Error ? reason.message : "تعذر تحميل الحسابات."); setState(null); } }).finally(() => { if (!controller.signal.aborted) setLoadedRequest(`${query}:${reload}`); });
     return () => controller.abort();
-  }, [query, reload]);
+  }, [query, reload, applyLedgerState]);
 
   async function send(body: Record<string, unknown>) {
     if (mutationLock.current) return false;
@@ -120,12 +124,12 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
         if (response.status === 409) {
           if (body.action === "saveEntryDescription") setDescriptionConflict(true);
           const fresh = await fetch("/api/client-ledger?" + target, { cache: "no-store" });
-          if (fresh.ok && currentQuery.current === target) setState(await fresh.json() as ClientLedgerState);
+          if (fresh.ok && currentQuery.current === target) applyLedgerState(await fresh.json() as ClientLedgerState);
           if (body.action === "saveEntryDescription") throw new Error("الحركة اتغيرت أثناء التعديل. الاسم والتصنيف اللي كتبتهم محفوظين هنا؛ حدّث بيانات الحركة وراجع النسخة الحالية قبل الحفظ.");
         }
         throw new Error(result.error || "تعذر حفظ التعديل.");
       }
-      if (currentQuery.current === target) setState(result);
+      if (currentQuery.current === target) applyLedgerState(result);
       return true;
     } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر حفظ التعديل."); return false; }
     finally { mutationLock.current = false; setBusy(false); }
@@ -187,7 +191,7 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
       const result = await response.json() as ClientLedgerState & { error?: string };
       if (!response.ok) throw new Error(result.error || "تعذر تحديث بيانات الحركة.");
       if (currentQuery.current !== target) return;
-      setState(result);
+      applyLedgerState(result);
       const updated = result.entries.find(entry => entry.key === entryKey && entry.descriptionEditable);
       if (!updated) throw new Error("الحركة لم تعد متاحة للتعديل. أغلق النافذة وراجع كشف الحساب.");
       setDescriptionDraft(current => current?.entry.key === entryKey ? {

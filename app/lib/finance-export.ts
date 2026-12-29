@@ -142,7 +142,8 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
       cell.border = { bottom: { style: "hair", color: { argb: palette.line } } };
       cell.numFmt = column.type === "money" ? moneyFormat : column.type === "number" ? numberFormat : column.type === "date" ? "yyyy-mm-dd" : "@";
       const capacity = Math.max(8, Number(sheet.getColumn(col + 1).width) - 2);
-      maxLines = Math.max(maxLines, ...formatValue(value, column.type).split(/\r?\n/).map(line => Math.ceil(line.length / capacity)));
+      const cellLines = formatValue(value, column.type).split(/\r?\n/).reduce((total, line) => total + Math.max(1, Math.ceil(line.length / capacity)), 0);
+      maxLines = Math.max(maxLines, cellLines);
     });
     row.height = Math.max(24, Math.min(409, maxLines * 15 + 9));
   });
@@ -184,7 +185,8 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
         cell.border = { bottom: { style: total ? "thin" : "hair", color: { argb: palette.line } } };
         cell.numFmt = column.type === "money" ? moneyFormat : column.type === "number" ? numberFormat : column.type === "date" ? "yyyy-mm-dd" : "@";
         const capacity = Array.from({ length: end - start + 1 }, (_, offset) => Number(sheet.getColumn(start + offset).width)).reduce((sum, width) => sum + width, 0) - 2;
-        maxLines = Math.max(maxLines, ...formatValue(value, column.type).split(/\r?\n/).map(line => Math.ceil(line.length / Math.max(8, capacity))));
+        const cellLines = formatValue(value, column.type).split(/\r?\n/).reduce((total, line) => total + Math.max(1, Math.ceil(line.length / Math.max(8, capacity))), 0);
+        maxLines = Math.max(maxLines, cellLines);
       });
       sheet.getRow(rowIndex).height = Math.max(27, Math.min(409, maxLines * 15 + 9));
     });

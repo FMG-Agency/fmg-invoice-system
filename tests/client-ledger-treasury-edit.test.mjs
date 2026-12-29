@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
 
 test('client statements edit Treasury sources atomically with real finance authorization', async t => {
   // This fixture never reads local environment files or connects to production services.
-  process.env.TURSO_DATABASE_URL = 'file::memory:';
+  const databaseFile = `work/client-ledger-label-${process.pid}-${crypto.randomUUID()}.sqlite`;
+  process.env.TURSO_DATABASE_URL = 'file:' + databaseFile;
   delete process.env.TURSO_AUTH_TOKEN;
   delete process.env.VAPID_PRIVATE_KEY;
   delete process.env.VAPID_PUBLIC_KEY;
@@ -19,6 +22,8 @@ test('client statements edit Treasury sources atomically with real finance autho
       export {GET as contextGET} from './app/api/client-ledger/treasury-entry/route';
       export {GET as portalGET} from './app/api/client-portal/route';
       export {GET as treasuryGET,POST as treasuryPOST} from './app/api/treasury/route';
+      export {clientStatementReport} from './app/lib/finance-reports';
+      export {createFinancePdf,createFinanceWorkbook} from './app/lib/finance-export';
       export {database,closeTestDatabase} from './app/lib/database';`, resolveDir: process.cwd() },
     outfile: 'work/client-ledger-treasury-edit-test.mjs', bundle: true, platform: 'node', format: 'esm', packages: 'external',
     plugins: [{ name: 'isolated-treasury-edit-services', setup(builder) {
@@ -28,7 +33,10 @@ test('client statements edit Treasury sources atomically with real finance autho
     }}],
   });
   const app = await import('../work/client-ledger-treasury-edit-test.mjs'), db = app.database;
-  t.after(() => app.closeTestDatabase());
+  t.after(async () => {
+    app.closeTestDatabase();
+    await Promise.all(['','-wal','-shm'].map(suffix => rm(databaseFile + suffix,{force:true})));
+  });
   for (const file of (await readdir('drizzle')).filter(file => file.endsWith('.sql')).sort()) {
     for (const sql of (await readFile('drizzle/' + file,'utf8')).split('--> statement-breakpoint').filter(sql => sql.trim())) await db.prepare(sql).run();
   }
@@ -338,5 +346,83 @@ test('client statements edit Treasury sources atomically with real finance autho
     assert.equal(line.sourceLabel,'Treasury receipt');assert.equal(line.creditCents,10000);
     assert.equal((await success(context(fixture.transaction.id,2))).entry.categoryId,income.id);
     assert.equal((await receiptRows(fixture.entry.id)).length,1);
+  });
+
+  await t.test('saved names and categories survive a database reopen and reach actual branded PDF and XLSX exports without changing money',async()=>{
+    await db.prepare("INSERT INTO clients(id,name,company_name,owner_name,phone,email,address,notes,lifecycle_status) VALUES(3,'Verification brand','Verification brand','Owner','','','','','active')").run();
+    const mg=await db.prepare("SELECT id FROM categories WHERE prefix='MG' LIMIT 1").first();
+    assert.ok(mg);
+    const oldLabels=['OLD INVOICE NAME','OLD POSITIVE RECEIPT','OLD NEGATIVE RECEIPT'];
+    await db.prepare(`INSERT INTO documents(id,type,company_key,generated_code,client_id,category_id,date,valid_until,prepared_by,currency,project,status,items_json,subtotal,discount,tax,total,payment_terms,notes_exclusions,pdf_key,created_by_user_id,created_by_name)
+      VALUES(9001,'invoice','fmg','Verify-MG9001',3,?,'2026-12-02','','Finance','EGP','Old invoice heading','Sent',?,543.21,0,0,543.21,'','','',1,'Fixture author')`).bind(mg.id,JSON.stringify([{id:'verify-bundle',kind:'package',description:oldLabels[0],qty:1,unitPrice:543.21}])).run();
+    const positive=await create({clientId:3,date:'2026-12-04',amountCents:12345,description:oldLabels[1],reference:'VERIFY-POS'});
+    const negative=await create({clientId:3,date:'2026-12-05',amountCents:-2345,description:oldLabels[2],reference:'VERIFY-NEG',methodId:cash.id});
+    const labels=[
+      {key:'invoice:9001',name:'تصوير منتجات ديسمبر\nUpdated invoice\nجلسة التصوير الرئيسية',category:'جلسات تصوير · Shoot fees'},
+      {key:'transaction:'+positive.transaction.id,name:'دفعة تصوير ديسمبر · Updated receipt',category:'دفعات العملاء · Client payments'},
+      {key:'transaction:'+negative.transaction.id,name:'تصحيح دفعة العميل · Updated reversal',category:'تسويات الإيراد · Income corrections'},
+    ];
+    const financialSources=async()=>({
+      documents:(await db.prepare('SELECT * FROM documents ORDER BY id').all()).results,
+      treasury:(await db.prepare('SELECT id,month,date,kind,category_id,subcategory_id,method_id,amount_cents,income_sign,expense_sign,description,party,reference,client_id,work_order_id,ledger_linked FROM treasury_entries ORDER BY id').all()).results,
+      transactions:(await db.prepare('SELECT id,client_id,document_id,type,amount,ledger_sign,currency,transaction_date,payment_method,reference,notes,source_key,ledger_description,ledger_category FROM client_financial_transactions ORDER BY id').all()).results,
+    });
+    const moneyView=s=>({accounts:s.accounts,entries:s.entries.map(({key,date,debitCents,creditCents,balanceCents})=>({key,date,debitCents,creditCents,balanceCents})),totals:s.totals});
+    const cashView=s=>({openingCents:s.openingCents,incomeCents:s.incomeCents,expenseCents:s.expenseCents,closingCents:s.closingCents,balances:s.balances,entries:s.entries.map(({id,amountCents,balanceCents})=>({id,amountCents,balanceCents}))});
+    const beforeState=await ledger(3),beforeSources=await financialSources(),beforeMoney=moneyView(beforeState);
+    const beforeCash=cashView(await treasury()),beforeOther=await ledger(2);
+    assert.equal(beforeState.accounts.find(row=>row.clientId===3).balanceCents,44321);
+    const invoice=beforeState.entries.find(row=>row.key===labels[0].key);
+    await success(ledgerPost({action:'saveEntryDescription',source:'invoice',id:invoice.id,clientId:3,version:invoice.descriptionVersion,description:labels[0].name,category:labels[0].category}));
+    for(const [fixture,label] of [[positive,labels[1]],[negative,labels[2]]]) {
+      const ctx=await success(context(fixture.transaction.id,3));
+      const payload=editBody(ctx,{},label.name);payload.ledgerSource.category=label.category;
+      await success(post(payload,cookies['edit-finance']));
+    }
+    // A browser refresh is a new request; reopening the file connection also rules out process-local-only state.
+    const refreshed=await ledger(3);
+    assert.deepEqual(moneyView(refreshed),beforeMoney);
+    app.closeTestDatabase();
+    assert.equal((await readFile(databaseFile)).subarray(0,16).toString(),'SQLite format 3\0');
+    const reopenedState=await ledger(3);
+    assert.deepEqual(moneyView(reopenedState),beforeMoney);
+    assert.deepEqual(await financialSources(),beforeSources,'Display edits must not alter document, Treasury, or receipt financial fields');
+    assert.deepEqual(cashView(await treasury()),beforeCash,'Every wallet and running Treasury balance remains unchanged');
+    assert.deepEqual(await ledger(2),beforeOther,'An unrelated client remains identical');
+    for(const label of labels) {
+      const row=reopenedState.entries.find(entry=>entry.key===label.key);
+      assert.equal(row.description,label.name);assert.equal(row.category,label.category);
+      assert.equal(row.descriptionOverride,true);assert.equal(row.categoryOverride,true);
+    }
+
+    const report=app.clientStatementReport(reopenedState.accounts.find(row=>row.clientId===3),reopenedState.entries,{year:2026,periodLabel:'ديسمبر 2026 · Verification fixture',currency:'EGP'});
+    const assets={logo:'data:image/png;base64,'+(await readFile('public/fmg-logo-pdf.png')).toString('base64'),regularFont:(await readFile('public/arial.ttf')).toString('base64'),boldFont:(await readFile('public/arial-bold.ttf')).toString('base64')};
+    const artifactDir='work/ledger-label-verification';await mkdir(artifactDir,{recursive:true});
+    const xlsxFile=path.join(artifactDir,'client-statement.xlsx'),pdfFile=path.join(artifactDir,'client-statement.pdf');
+    const workbook=await app.createFinanceWorkbook(report,assets);
+    await writeFile(xlsxFile,await workbook.xlsx.writeBuffer());
+    const reopenedWorkbook=new ExcelJS.Workbook();await reopenedWorkbook.xlsx.readFile(xlsxFile);
+    const sheet=reopenedWorkbook.getWorksheet('FMG Finance');
+    assert.equal(sheet.getImages().length,1);assert.equal(sheet.views[0].rightToLeft,true);
+    const cellStrings=[];sheet.eachRow(row=>row.eachCell(cell=>{if(typeof cell.value==='string')cellStrings.push(cell.value);}));
+    for(const oldLabel of oldLabels)assert.equal(cellStrings.some(text=>text.includes(oldLabel)),false,'Old names must be absent from the actual exported workbook');
+    for(const [index,line] of reopenedState.entries.entries()) {
+      const row=sheet.getRow(9+index);
+      assert.equal(row.getCell(2).value,`${line.category}\n${line.sourceLabel}`);
+      assert.equal(row.getCell(3).value,line.description);
+      assert.ok(row.height>=line.description.split('\n').length*15+9,'Explicit description lines must have enough height in the actual XLSX');
+      assert.equal(row.getCell(5).value,line.debitCents/100);
+      assert.equal(row.getCell(6).value,line.creditCents/100);
+      assert.equal(row.getCell(7).value,line.balanceCents/100);
+      assert.equal(row.getCell(1).value.toISOString().slice(0,10),line.date);
+    }
+    assert.equal(sheet.getCell('F11').value,-23.45,'The actual XLSX keeps negative credit as a signed number');
+    assert.equal(sheet.getCell('G11').value,443.21);
+    const pdf=await app.createFinancePdf(report,assets);
+    await writeFile(pdfFile,new Uint8Array(pdf.output('arraybuffer')));
+    assert.equal((await readFile(pdfFile)).subarray(0,5).toString(),'%PDF-');assert.equal(pdf.getNumberOfPages(),1);
+    const expected={fixtureOnly:true,diskPersistence:true,financialSourcesUnchanged:true,treasuryWalletsUnchanged:true,unrelatedClientUnchanged:true,pdfPages:pdf.getNumberOfPages(),oldLabels,labels,rows:report.rows,summary:report.summary,account:reopenedState.accounts.find(row=>row.clientId===3),treasury:beforeCash,artifacts:{pdf:path.resolve(pdfFile),xlsx:path.resolve(xlsxFile)}};
+    const expectedFile=path.join(artifactDir,'reportexpected.json');await writeFile(expectedFile,JSON.stringify(expected,null,2));
+    console.log(JSON.stringify({verification:'ledger-label-export',passed:true,pdf:path.resolve(pdfFile),xlsx:path.resolve(xlsxFile),expected:path.resolve(expectedFile),rows:report.rows.length,pdfPages:pdf.getNumberOfPages(),balanceCents:44321}));
   });
 });
