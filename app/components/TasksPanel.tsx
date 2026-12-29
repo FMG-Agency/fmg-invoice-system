@@ -20,6 +20,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientPortalState, AgencyTask, TaskGridCell, TaskReference, TasksState } from "../types";
+import { emptyTaskTiming, parseTaskTiming, type TaskTiming } from "../lib/task-timing";
+import { TaskTimingFields } from "./TaskTimingFields";
 import styles from "./TasksPanel.module.css";
 
 const emptyState: TasksState = {
@@ -33,6 +35,7 @@ const emptyState: TasksState = {
 };
 
 type TaskDraft = {
+  timing: TaskTiming;
   title: string;
   details: string;
   brief: string;
@@ -71,7 +74,7 @@ function initialSchedule() {
 
 function blankDraft(): TaskDraft {
   const schedule = initialSchedule();
-  return { title: "", details: "", brief: "", notes: "", gridNotes: "", references: [], startAt: schedule.startAt, deadlineAt: schedule.deadlineAt, assignedUserId: 0, additionalUserIds: [], assignments: [], gridCells: [], gridPostNotes: [] };
+  return { timing: emptyTaskTiming(), title: "", details: "", brief: "", notes: "", gridNotes: "", references: [], startAt: schedule.startAt, deadlineAt: schedule.deadlineAt, assignedUserId: 0, additionalUserIds: [], assignments: [], gridCells: [], gridPostNotes: [] };
 }
 
 function dateTimeLabel(value: string) {
@@ -135,6 +138,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
   const [state, setState] = useState<TasksState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [timingBusy, setTimingBusy] = useState(false);
   const [editing,setEditing]=useState<AgencyTask|null>(null);
   const [kindFilter,setKindFilter]=useState("all");
   const [sortDirection,setSortDirection]=useState("desc");
@@ -165,7 +169,11 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
       setState(result as TasksState);
       if(plan) {
         const existing=(result as TasksState).tasks.find(task=>task.planSlot===[plan.clientId,plan.year,plan.month,plan.part].join("/"));
-        if(existing) openEdit({...existing,startAt:plan.startAt,deadlineAt:plan.deadlineAt,assignedUserId:plan.designerId});
+        if(existing) {
+          const timing = parseTaskTiming(existing.timing);
+          if (plan.startAt !== existing.startAt.slice(0,16) || plan.deadlineAt !== existing.deadlineAt.slice(0,16)) timing.mode = "manual";
+          openEdit({...existing,timing,startAt:plan.startAt,deadlineAt:plan.deadlineAt,assignedUserId:plan.designerId});
+        }
       }
       setDailyDate((current) => current || (result as TasksState).currentDate);
     } catch (error) {
@@ -209,11 +217,12 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
   }
 
   function openEdit(task:AgencyTask){
-    setEditing(task);setDraft({title:task.title,details:task.details || (task.planTask ? task.title : ""),brief:task.brief,notes:task.notes,gridNotes:task.gridNotes,references:task.references.map(r=>({...r})),startAt:task.startAt.slice(0,16),deadlineAt:task.deadlineAt.slice(0,16),assignedUserId:task.assignedUserId,additionalUserIds:task.assignedUsers.filter(a=>a.id!==task.assignedUserId).map(a=>a.id),assignments:task.assignedUsers.map(a=>({userId:a.id,part:a.part||""})),gridCells:[...task.gridCells],gridPostNotes:[...task.gridPostNotes]});setCreateOpen(true);
+    setEditing(task);setDraft({timing:parseTaskTiming(task.timing),title:task.title,details:task.details || (task.planTask ? task.title : ""),brief:task.brief,notes:task.notes,gridNotes:task.gridNotes,references:task.references.map(r=>({...r})),startAt:task.startAt.slice(0,16),deadlineAt:task.deadlineAt.slice(0,16),assignedUserId:task.assignedUserId,additionalUserIds:task.assignedUsers.filter(a=>a.id!==task.assignedUserId).map(a=>a.id),assignments:task.assignedUsers.map(a=>({userId:a.id,part:a.part||""})),gridCells:[...task.gridCells],gridPostNotes:[...task.gridPostNotes]});setCreateOpen(true);
   }
 
   async function createTask(event: React.FormEvent) {
     event.preventDefault();
+    if (timingBusy || saving) return;
     const references = draft.references.filter((reference) => reference.url.trim()).map((reference) => ({ label: reference.label.trim(), url: reference.url.trim() }));
     if(plan) {
       setSaving(true);
@@ -347,6 +356,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
           {open && <div className={styles.taskDetails}>
             <div className={styles.detailGrid}>
               <section><span><FileText size={14} /> TASK DETAILS</span><p>{task.details || "No extra details."}</p></section>
+              {task.timing?.presetId && <section><span><Clock3 size={14} /> TASK TIMING</span><p>{task.timing.presetName} · {durationLabel(task.timing.durationMinutes || 0)}</p><p>{task.timing.mode === "duration" ? "Deadline calculated from the start · continuous hours" : "Deadline adjusted manually"}</p></section>}
               {task.notes && <section><span><FileText size={14} /> NOTES</span><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{task.notes}</p></section>}
               <section><span><FileText size={14} /> BRIEF</span><p>{task.brief || "No brief added."}</p></section>
               {(task.gridCells.length > 0 || task.gridNotes) && <section><span><FileText size={14} /> INSTAGRAM GRID</span><div className={styles.instagramGrid} dir="ltr">{task.gridCells.map((cell, index) => <div key={index} style={{gridRow: Math.ceil(task.gridCells.length / 3) - Math.floor(index / 3), gridColumn: 3 - index % 3}} className={styles.gridCell} data-kind={cell}><small>#{index + 1}</small><strong>{cell === "design" ? "▧" : cell === "carousel" ? "▣" : "▶"}</strong><span>{cell}</span>{task.gridPostNotes?.[index] && <p className={styles.postNote}><b>Note</b>{task.gridPostNotes[index]}</p>}</div>)}</div>{task.gridNotes && <p>{task.gridNotes}</p>}</section>}
@@ -388,7 +398,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
       </form>
     </TaskModal>}
     {planOpen && <PlanTaskLauncher showToast={showToast} close={()=>setPlanOpen(false)}/>}
-    {createOpen && <TaskModal eyebrow={editing?"EDIT TASK":"ASSIGN NEW WORK"} title={editing?"Edit task":"Create a detailed task"} description={editing ? "Update the task brief, notes, grid and schedule. Existing deliveries stay recorded." : state.role === "account_manager" ? "Account Managers can assign to the team, excluding administrators and Operation Managers." : "Choose any internal user, define the work, and set an exact start and deadline."} onClose={() => {if(!saving){setCreateOpen(false);plan?.close();}}}>
+    {createOpen && <TaskModal eyebrow={editing?"EDIT TASK":"ASSIGN NEW WORK"} title={editing?"Edit task":"Create a detailed task"} description={editing ? "Update the task brief, notes, grid and schedule. Existing deliveries stay recorded." : state.role === "account_manager" ? "Account Managers can assign to the team, excluding administrators and Operation Managers." : "Choose any internal user, define the work, and set an exact start and deadline."} onClose={() => {if(!saving && !timingBusy){setCreateOpen(false);plan?.close();}}}>
       <form className={styles.taskForm} onSubmit={(event) => void createTask(event)}>
         <div className={styles.formGrid}>
           <>
@@ -397,8 +407,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
           {[...new Set([draft.assignedUserId,...draft.additionalUserIds])].filter(Boolean).map(userId => <label key={userId}><span>{state.assignees.find(person=>person.id===userId)?.displayName} · Assigned part <small>Optional</small></span><input maxLength={300} placeholder="Design, video, copywriting…" value={draft.assignments.find(item=>item.userId===userId)?.part || ""} onChange={event=>setDraft(current=>({...current,assignments:[...current.assignments.filter(item=>item.userId!==userId),{userId,part:event.target.value}]}))} /></label>)}
           </>
           <label><span>Task title</span><input required minLength={2} maxLength={200} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="Example: September grid – Part 1" /></label>
-          <label><span>Start date & time</span><input required type="datetime-local" value={draft.startAt} onChange={(event) => setDraft((current) => ({ ...current, startAt: event.target.value }))} /></label>
-          <label><span>Deadline</span><input required type="datetime-local" min={draft.startAt} value={draft.deadlineAt} onChange={(event) => setDraft((current) => ({ ...current, deadlineAt: event.target.value }))} /></label>
+          <TaskTimingFields startAt={draft.startAt} deadlineAt={draft.deadlineAt} timing={draft.timing} disabled={saving} onBusyChange={setTimingBusy} onChange={schedule => setDraft(current => ({...current,...schedule}))}/>
           <label className={styles.wide}><span>Task details</span><textarea required minLength={3} rows={4} value={draft.details} onChange={(event) => setDraft((current) => ({ ...current, details: event.target.value }))} placeholder="Write exactly what needs to be delivered…" /></label>
           <label className={styles.wide}><span>Notes / text <small>Optional</small></span><textarea rows={4} maxLength={10000} value={draft.notes} onChange={event=>setDraft(current=>({...current,notes:event.target.value}))} placeholder="Write any additional text or notes for the team…" /></label>
           <label><span>Brief <small>Optional</small></span><textarea rows={4} value={draft.brief} onChange={(event) => setDraft((current) => ({ ...current, brief: event.target.value }))} placeholder="Objectives, tone, audience, or key message…" /></label>
@@ -408,7 +417,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
         <section className={styles.referencesEditor}><header><div><Link2 size={16} /><span><strong>References</strong><small>Add one link or several — all optional.</small></span></div><button type="button" onClick={() => setDraft((current) => ({ ...current, references: [...current.references, { label: "", url: "" }] }))}><Plus size={14} /> Add reference</button></header>
           {draft.references.length ? <div>{draft.references.map((reference, index) => <div className={styles.referenceRow} key={index}><span>{index + 1}</span><input value={reference.label} onChange={(event) => updateReference(index, "label", event.target.value)} placeholder="Reference name" /><input required type="url" value={reference.url} onChange={(event) => updateReference(index, "url", event.target.value)} placeholder="https://…" /><button type="button" onClick={() => setDraft((current) => ({ ...current, references: current.references.filter((_, refIndex) => refIndex !== index) }))} aria-label={`Remove reference ${index + 1}`}><X size={14} /></button></div>)}</div> : <p>No references added yet.</p>}
         </section>
-        <footer><button type="button" className={styles.cancelButton} onClick={() => {setCreateOpen(false);plan?.close();}} disabled={saving}>Cancel</button><button className={styles.saveButton} disabled={loading || saving || !draft.assignedUserId}>{saving ? <><LoaderCircle size={16} /> Saving…</> : <><Send size={16} /> {editing?"Save changes":"Assign & notify"}</>}</button></footer>
+        <footer><button type="button" className={styles.cancelButton} onClick={() => {setCreateOpen(false);plan?.close();}} disabled={saving || timingBusy}>Cancel</button><button className={styles.saveButton} disabled={loading || saving || timingBusy || !draft.assignedUserId}>{saving ? <><LoaderCircle size={16} /> Saving…</> : <><Send size={16} /> {editing?"Save changes":"Assign & notify"}</>}</button></footer>
       </form>
     </TaskModal>}
 

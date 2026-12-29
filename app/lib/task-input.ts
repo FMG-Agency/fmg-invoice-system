@@ -16,6 +16,12 @@ export const taskData = z.object({
   references: z.array(reference).max(20).default([]),
   startAt: localDateTime,
   deadlineAt: localDateTime,
+  timing: z.object({
+    mode: z.enum(["manual", "duration"]),
+    presetId: z.number().int().positive().nullable(),
+    presetName: z.string().trim().max(80),
+    durationMinutes: z.number().int().min(1).max(43200).nullable(),
+  }).optional(),
   assignedUserId: z.number().int().positive(),
   assignments: z.array(z.object({userId:z.number().int().positive(),part:z.string().trim().max(300)})).max(50).default([]),
   additionalUserIds: z.array(z.number().int().positive()).max(49).default([]),

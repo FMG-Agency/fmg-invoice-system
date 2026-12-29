@@ -5,6 +5,7 @@ import { prepareStandardMonth } from "../../lib/standard-tasks";
 import { ensureClientPortalDatabase } from "../../lib/client-portal";
 import { administratorUserIds, notifyUsers, workflowRecipientUserIds } from "../../lib/notifications";
 import { database } from "../../lib/database";
+import { resolveTaskSchedule, TaskTimingError } from "../../lib/task-timing-server";
 import {
   cairoLocalEpoch,
   cairoNow,
@@ -35,7 +36,7 @@ function errorResponse(error: unknown) {
   const message = error instanceof z.ZodError
     ? error.issues[0]?.message ?? "Invalid task data."
     : error instanceof Error ? error.message : "Unexpected task error.";
-  return Response.json({ error: message }, { status: error instanceof z.ZodError ? 400 : 500 });
+  return Response.json({ error: message }, { status: error instanceof z.ZodError || error instanceof TaskTimingError ? 400 : 500 });
 }
 
 function taskCalendar(request: Request) {
@@ -121,9 +122,12 @@ export async function POST(request: Request) {
     }
 
     if (payload.action === "update") {
-      const task=await database.prepare("SELECT plan_slot,created_by_user_id,assigned_users_json,assigned_user_id FROM agency_tasks WHERE id=?").bind(payload.id).first<Record<string,unknown>>();
+      const task=await database.prepare("SELECT plan_slot,created_by_user_id,assigned_users_json,assigned_user_id,timing_json,start_at,deadline_at FROM agency_tasks WHERE id=?").bind(payload.id).first<Record<string,unknown>>();
       if(!task)return Response.json({error:"Task not found."},{status:404});
       if(!session.isAdmin&&Number(task.created_by_user_id)!==session.userId)return Response.json({error:"Only the task creator or an administrator can edit this task."},{status:403});
+      const schedule = await resolveTaskSchedule(payload.data.startAt, payload.data.deadlineAt, payload.data.timing,
+        { timingJson: task.timing_json, startAt: String(task.start_at), deadlineAt: String(task.deadline_at) });
+      payload.data.deadlineAt = schedule.deadlineAt;
       const start=cairoLocalEpoch(payload.data.startAt),end=cairoLocalEpoch(payload.data.deadlineAt);
       if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return Response.json({error:"The deadline must be after the task start time."},{status:400});
       
@@ -132,8 +136,8 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       if(ids.some(id=>!available.some(a=>a.id===id)))return Response.json({error:"Choose active team members."},{status:400});
       const team=ids.map(id=>{const a=available.find(a=>a.id===id)!;return {id,displayName:a.displayName,roleLabel:a.roleLabel,part:payload.data.assignments.find(p=>p.userId===id)?.part||""};});
 
-      const results=await database.batch([database.prepare(`UPDATE agency_tasks SET creator_approval='',admin_approval='',title=?,details=?,brief=?,task_notes=?,grid_notes=?,references_json=?,grid_cells_json=?,grid_post_notes_json=?,start_at=?,deadline_at=?,assigned_user_id=?,assigned_user_name=?,assigned_user_role=?,assigned_users_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (?=1 OR created_by_user_id=?)`)
-        .bind(payload.data.title,payload.data.details,payload.data.brief,payload.data.notes,payload.data.gridNotes,JSON.stringify(payload.data.references),JSON.stringify(payload.data.gridCells),JSON.stringify(payload.data.gridCells.map((_,i)=>payload.data.gridPostNotes[i]||"")),payload.data.startAt,payload.data.deadlineAt,team[0].id,team[0].displayName,team[0].roleLabel,JSON.stringify(team),payload.id,session.isAdmin?1:0,session.userId),
+      const results=await database.batch([database.prepare(`UPDATE agency_tasks SET creator_approval='',admin_approval='',title=?,details=?,brief=?,task_notes=?,grid_notes=?,references_json=?,grid_cells_json=?,grid_post_notes_json=?,start_at=?,deadline_at=?,assigned_user_id=?,assigned_user_name=?,assigned_user_role=?,assigned_users_json=?,timing_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (?=1 OR created_by_user_id=?)`)
+        .bind(payload.data.title,payload.data.details,payload.data.brief,payload.data.notes,payload.data.gridNotes,JSON.stringify(payload.data.references),JSON.stringify(payload.data.gridCells),JSON.stringify(payload.data.gridCells.map((_,i)=>payload.data.gridPostNotes[i]||"")),payload.data.startAt,payload.data.deadlineAt,team[0].id,team[0].displayName,team[0].roleLabel,JSON.stringify(team),JSON.stringify(schedule.timing),payload.id,session.isAdmin?1:0,session.userId),
         database.prepare(`UPDATE agency_tasks SET status=CASE WHEN EXISTS (
         SELECT 1 FROM json_each(assigned_users_json) a WHERE NOT EXISTS (
         SELECT 1 FROM task_submissions s WHERE s.task_id=agency_tasks.id AND s.user_id=json_extract(a.value,'$.id')
@@ -157,6 +161,8 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
 
     if (payload.action === "create") {
       if (!canCreateTasks(session)) return Response.json({ error: "Only administrators, Operation Managers, and Account Managers can assign tasks." }, { status: 403 });
+      const schedule = await resolveTaskSchedule(payload.data.startAt, payload.data.deadlineAt, payload.data.timing);
+      payload.data.deadlineAt = schedule.deadlineAt;
       const startEpoch = cairoLocalEpoch(payload.data.startAt);
       const deadlineEpoch = cairoLocalEpoch(payload.data.deadlineAt);
       if (!Number.isFinite(startEpoch) || !Number.isFinite(deadlineEpoch) || deadlineEpoch <= startEpoch) {
@@ -173,12 +179,12 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       const result = await database.prepare(`INSERT INTO agency_tasks
           (review_required,grid_post_notes_json, task_notes, grid_cells_json, assigned_users_json, title, details, brief, grid_notes, references_json, start_at, deadline_at,
             assigned_user_id, assigned_user_name, assigned_user_role,
-            created_by_user_id, created_by_name, created_by_role)
-        VALUES ('1',?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            created_by_user_id, created_by_name, created_by_role, timing_json)
+        VALUES ('1',?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(JSON.stringify(payload.data.gridCells.map((_, i) => payload.data.gridPostNotes[i] || "")), payload.data.notes, JSON.stringify(payload.data.gridCells), JSON.stringify(team), payload.data.title, payload.data.details, payload.data.brief, payload.data.gridNotes,
           JSON.stringify(payload.data.references), payload.data.startAt, payload.data.deadlineAt,
           allowedAssignee.id, allowedAssignee.displayName, allowedAssignee.roleLabel,
-          session.userId, creatorName, session.roleLabel).run();
+          session.userId, creatorName, session.roleLabel, JSON.stringify(schedule.timing)).run();
       const taskId = Number(result.meta.last_row_id);
       await notifyUsers([...ids, ...administrators], {
         type: "task_assigned",

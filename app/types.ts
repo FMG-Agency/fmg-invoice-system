@@ -1,4 +1,5 @@
 import type { AccessPermission } from "./lib/permissions";
+import type { TaskTiming } from "./lib/task-timing";
 
 export type CompanyKey = "fmg" | "digital_empire";
 
@@ -589,6 +590,7 @@ export type TaskGridCell = "design" | "carousel" | "video";
 export type TaskTeamMember = { id: number; displayName: string; roleLabel: string; part?: string };
 export type TaskSubmission = { userId: number; userName: string; part: string; method: string; url: string; notes: string; submittedAt: string; lateMinutes: number };
 export type AgencyTask = {
+  timing: TaskTiming;
   revisions?: {userId:number;reviewer:string;note:string;date:string;delivery:string}[];
   reviewRequired?: boolean;
   creatorApproval?: string;

@@ -6,6 +6,7 @@ import { ensureClientPortalDatabase, getClientPortalState, portalClientAllowed, 
 import { taskAssignees, cairoLocalEpoch, ensureTasksDatabase } from "../../lib/tasks";
 import { administratorUserIds, notifyUsers } from "../../lib/notifications";
 import { database } from "../../lib/database";
+import { resolveTaskSchedule, TaskTimingError } from "../../lib/task-timing-server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -30,7 +31,7 @@ const actionPayload = z.discriminatedUnion("action", [
 
 function errorResponse(error: unknown) {
   const message = error instanceof z.ZodError ? error.issues[0]?.message ?? "Invalid client portal data." : error instanceof Error ? error.message : "Unexpected client portal error.";
-  return Response.json({ error: message }, { status: error instanceof z.ZodError ? 400 : 500 });
+  return Response.json({ error: message }, { status: error instanceof z.ZodError || error instanceof TaskTimingError ? 400 : 500 });
 }
 
 export async function GET(request: Request) {
@@ -79,19 +80,23 @@ export async function POST(request: Request) {
       if (!session.isAdmin && !await isPortalPlanner(session)) return Response.json({error:"Account manager access required."},{status:403});
       const designer=(await planningPeople(session)).designers.find(person=>person.id===payload.designerId);
       const client=await database.prepare("SELECT COALESCE(NULLIF(company_name,''),name) AS name FROM clients WHERE id=? AND lifecycle_status='active'").bind(id).first<{name:string}>();
-      if (!client || !designer || !(cairoLocalEpoch(payload.deadlineAt)>cairoLocalEpoch(payload.startAt))) return Response.json({error:"Choose an active client, a designer and a deadline after the start."},{status:400});
       await ensureTasksDatabase();
+      const slot=[id,payload.year,payload.month,payload.part].join("/");
+      const existing = await database.prepare("SELECT timing_json,start_at,deadline_at FROM agency_tasks WHERE plan_slot=?").bind(slot).first<{timing_json:string;start_at:string;deadline_at:string}>();
+      const schedule = await resolveTaskSchedule(payload.startAt, payload.deadlineAt, payload.data?.timing,
+        existing ? { timingJson: existing.timing_json, startAt: existing.start_at, deadlineAt: existing.deadline_at } : undefined);
+      payload.deadlineAt = schedule.deadlineAt;
+      if (!client || !designer || !(cairoLocalEpoch(payload.deadlineAt)>cairoLocalEpoch(payload.startAt))) return Response.json({error:"Choose an active client, a designer and a deadline after the start."},{status:400});
       const ids=[...new Set([designer.id,...(payload.data?.additionalUserIds || [])])];
       const people=await taskAssignees(session);
       if(ids.some(id=>!people.some(person=>person.id===id))) return Response.json({error:"Choose active team members."},{status:400});
       const team=ids.map(id=>{const person=people.find(p=>p.id===id)!;return {id,displayName:person.displayName,roleLabel:person.roleLabel,part:payload.data?.assignments.find(a=>a.userId===id)?.part || ""};});
-      const slot=[id,payload.year,payload.month,payload.part].join("/");
       const title=payload.data?.title || `${client.name} · ${payload.month}/${payload.year} content plan · Part ${payload.part}`;
       const administrators = await administratorUserIds();
-      const task=await database.prepare(`INSERT INTO agency_tasks(review_required,plan_slot,title,start_at,deadline_at,assigned_user_id,assigned_user_name,assigned_user_role,created_by_user_id,created_by_name,created_by_role,details,brief,task_notes,grid_notes,references_json,grid_cells_json,grid_post_notes_json,assigned_users_json,individual_tracking)
-        VALUES('1',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'1') ON CONFLICT(plan_slot) WHERE plan_slot<>'' DO UPDATE SET
-        creator_approval='',admin_approval='',title=excluded.title,details=excluded.details,brief=excluded.brief,task_notes=excluded.task_notes,grid_notes=excluded.grid_notes,references_json=excluded.references_json,grid_cells_json=excluded.grid_cells_json,grid_post_notes_json=excluded.grid_post_notes_json,assigned_users_json=excluded.assigned_users_json,plan_generated='',start_at=excluded.start_at,deadline_at=excluded.deadline_at,assigned_user_id=excluded.assigned_user_id,assigned_user_name=excluded.assigned_user_name,assigned_user_role=excluded.assigned_user_role
-        WHERE agency_tasks.status='assigned' RETURNING id`).bind(slot,title,payload.startAt,payload.deadlineAt,designer.id,designer.displayName,designer.roleLabel,session.userId,session.displayName,session.roleLabel,payload.data?.details || "",payload.data?.brief || "",payload.data?.notes || "",payload.data?.gridNotes || "",JSON.stringify(payload.data?.references || []),JSON.stringify(payload.data?.gridCells || []),JSON.stringify(payload.data?.gridPostNotes || []),JSON.stringify(team)).first<{id:number}>();
+      const task=await database.prepare(`INSERT INTO agency_tasks(review_required,plan_slot,title,start_at,deadline_at,assigned_user_id,assigned_user_name,assigned_user_role,created_by_user_id,created_by_name,created_by_role,details,brief,task_notes,grid_notes,references_json,grid_cells_json,grid_post_notes_json,assigned_users_json,individual_tracking,timing_json)
+        VALUES('1',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'1',?) ON CONFLICT(plan_slot) WHERE plan_slot<>'' DO UPDATE SET
+        creator_approval='',admin_approval='',title=excluded.title,details=excluded.details,brief=excluded.brief,task_notes=excluded.task_notes,grid_notes=excluded.grid_notes,references_json=excluded.references_json,grid_cells_json=excluded.grid_cells_json,grid_post_notes_json=excluded.grid_post_notes_json,assigned_users_json=excluded.assigned_users_json,plan_generated='',start_at=excluded.start_at,deadline_at=excluded.deadline_at,assigned_user_id=excluded.assigned_user_id,assigned_user_name=excluded.assigned_user_name,assigned_user_role=excluded.assigned_user_role,timing_json=excluded.timing_json
+        WHERE agency_tasks.status='assigned' RETURNING id`).bind(slot,title,payload.startAt,payload.deadlineAt,designer.id,designer.displayName,designer.roleLabel,session.userId,session.displayName,session.roleLabel,payload.data?.details || "",payload.data?.brief || "",payload.data?.notes || "",payload.data?.gridNotes || "",JSON.stringify(payload.data?.references || []),JSON.stringify(payload.data?.gridCells || []),JSON.stringify(payload.data?.gridPostNotes || []),JSON.stringify(team),JSON.stringify(schedule.timing)).first<{id:number}>();
       if (!task) return Response.json({error:"This plan has already been delivered."},{status:409});
       await notifyUsers([...ids,...administrators],{type:"task_assigned",title:"Client plan scheduled",message:title+" · Due "+payload.deadlineAt.replace("T"," "),targetView:"standard-tasks",entityId:task.id,actorUserId:session.userId});
       return Response.json(await getClientPortalState(session,id,payload.year));

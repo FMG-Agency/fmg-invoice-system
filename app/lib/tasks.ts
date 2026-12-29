@@ -1,4 +1,5 @@
 import { database } from "./database";
+import { parseTaskTiming } from "./task-timing";
 import type { AgencyTask, TaskAssignee, TaskReference, TasksState } from "../types";
 import type { AuthSession } from "./auth-server";
 
@@ -50,7 +51,7 @@ let tasksDatabaseReady: Promise<void> | null = null;
 export async function ensureTasksDatabase() {
   tasksDatabaseReady ??= database.batch(taskSchema.map((statement) => database.prepare(statement))).then(async () => {
     const columns = (await database.prepare("PRAGMA table_info(agency_tasks)").all<{name:string}>()).results;
-    for (const [name, value] of [["revision_token", ""], ["review_required", ""], ["creator_approval", ""], ["admin_approval", ""], ["plan_generated", ""], ["plan_slot", ""], ["individual_tracking", ""], ["grid_post_notes_json", "[]"], ["task_notes", ""], ["grid_cells_json", "[]"], ["assigned_users_json", "[]"], ["submission_method", "link"], ["submission_notes", ""], ["submitted_by_name", ""]]) {
+    for (const [name, value] of [["timing_json", "{}"], ["revision_token", ""], ["review_required", ""], ["creator_approval", ""], ["admin_approval", ""], ["plan_generated", ""], ["plan_slot", ""], ["individual_tracking", ""], ["grid_post_notes_json", "[]"], ["task_notes", ""], ["grid_cells_json", "[]"], ["assigned_users_json", "[]"], ["submission_method", "link"], ["submission_notes", ""], ["submitted_by_name", ""]]) {
       if (columns.some(c => c.name === name)) continue;
       try { await database.prepare(`ALTER TABLE agency_tasks ADD COLUMN ${name} TEXT NOT NULL DEFAULT '${value}'`).run(); }
       catch(error) { if (!/duplicate column/i.test(String(error))) throw error; }
@@ -184,6 +185,7 @@ function taskFromRow(row: Record<string, unknown>, nowEpoch: number): AgencyTask
     references: referencesValue(row.referencesJson),
     startAt: String(row.startAt ?? ""),
     deadlineAt: String(row.deadlineAt ?? ""),
+    timing: parseTaskTiming(row.timingJson),
     assignedUserId: numberValue(row.assignedUserId),
     assignedUserName: String(row.assignedUserName ?? ""),
     assignedUserRole: String(row.assignedUserRole ?? "Team Member"),
@@ -247,7 +249,7 @@ export async function getTasksState(session: AuthSession, calendar?: string): Pr
     selection = combined?` AND ((t.plan_slot='' AND substr(t.start_at,1,7)<='${calendar}' AND substr(t.deadline_at,1,7)>='${calendar}') OR t.plan_slot LIKE '%/${year}/${month}/%')`:` AND t.plan_slot LIKE '%/${year}/${month}/%'`;
   }
   const query = database.prepare(`SELECT (SELECT json_group_array(json_object('userId',r.user_id,'reviewer',r.reviewer_name,'note',r.note,'date',r.created_at,'delivery',r.delivery_json)) FROM task_revisions r WHERE r.task_id=t.id) AS revisionsJson, (SELECT json_group_array(json_object('userId',s.user_id,'userName',s.user_name,'part',s.part,'method',s.method,'url',s.url,'notes',s.notes,'submittedAt',s.submitted_at,'lateMinutes',s.late_minutes)) FROM task_submissions s WHERE s.task_id=t.id) AS submissionsJson, t.grid_post_notes_json AS gridPostNotesJson, t.task_notes AS taskNotes, t.grid_cells_json AS gridCellsJson, t.assigned_users_json AS assignedUsersJson, t.submission_method AS submissionMethod, t.submission_notes AS submissionNotes, t.submitted_by_name AS submittedByName, t.review_required AS reviewRequired,t.creator_approval AS creatorApproval,t.admin_approval AS adminApproval,t.id, t.plan_slot AS planSlot, t.title, t.details, t.brief, t.grid_notes AS gridNotes,
-      t.references_json AS referencesJson, t.start_at AS startAt, t.deadline_at AS deadlineAt,
+      t.references_json AS referencesJson, t.start_at AS startAt, t.deadline_at AS deadlineAt, t.timing_json AS timingJson,
       t.assigned_user_id AS assignedUserId, t.assigned_user_name AS assignedUserName,
       t.assigned_user_role AS assignedUserRole, t.created_by_user_id AS createdByUserId,
       t.created_by_name AS createdByName, t.created_by_role AS createdByRole, t.status,

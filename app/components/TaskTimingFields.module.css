@@ -1,0 +1,65 @@
+.timing {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: linear-gradient(125deg, color-mix(in srgb, var(--yellow) 4%, var(--surface)), var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.heading, .headingCopy, .presetRow, .editorHeading, .editorActions, .summary { display: flex; align-items: center; gap: 10px; }
+.heading, .editorHeading { justify-content: space-between; }
+.headingCopy { min-width: 0; }
+.icon { width: 35px; height: 35px; flex: 0 0 auto; border-radius: 10px; color: var(--yellow-ink); background: color-mix(in srgb, var(--yellow) 15%, var(--surface)); display: grid; place-items: center; }
+.heading h3 { margin: 0; font-size: 13px; font-weight: 850; line-height: 1.4; }
+.heading p { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.timing button { min-height: 34px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: inherit; font-size: 11px; font-weight: 750; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.timing button:disabled { opacity: .55; cursor: not-allowed; }
+.timing button:focus-visible { outline: 2px solid var(--yellow-ink); outline-offset: 3px; }
+.timing button:not(:disabled):hover { border-color: var(--yellow-ink); }
+.secondaryButton, .editButton { background: var(--surface-2); }
+.secondaryButton { flex-shrink: 0; }
+.presetRow { align-items: flex-end; }
+.presetRow > label { flex: 1; }
+.editButton { min-height: 42px !important; flex-shrink: 0; }
+.timing .field, .editorFields label { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.timing label > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 800; }
+.timing label small { font-size: 10px; font-weight: 650; color: var(--muted); }
+.timing input, .timing select { width: 100%; min-width: 0; height: 42px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); color: var(--ink); outline: none; font: inherit; font-size: 12px; }
+.timing input:focus, .timing select:focus { border-color: var(--yellow-ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 15%, transparent); }
+.timing input:disabled, .timing select:disabled { opacity: .65; cursor: not-allowed; }
+.dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.summary { justify-content: space-between; padding-top: 11px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.summary p { margin: 0; display: flex; align-items: flex-start; gap: 6px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.summary p > svg { flex: 0 0 auto; margin-top: 2px; color: var(--yellow-ink); }
+.summary strong { color: var(--ink); font-weight: 750; }
+.timing .recalculateButton { min-height: 30px; padding: 5px 7px; background: transparent; border-color: transparent; color: var(--yellow-ink); }
+.editor { padding: 13px; border: 1px solid color-mix(in srgb, var(--yellow) 40%, var(--line)); border-radius: 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 12px; }
+.editorHeading strong { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; }
+.editorHeading strong svg { color: var(--yellow-ink); }
+.timing .closeEditor { width: 29px; min-height: 29px; padding: 5px; background: transparent; border-color: transparent; }
+.editorFields { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(72px, .6fr)); gap: 10px; }
+.editorFields input { background: var(--surface); }
+.editor > p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.editorActions { justify-content: flex-end; flex-wrap: wrap; }
+.timing .saveButton { background: var(--yellow); border-color: var(--yellow); color: #111; }
+.error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--danger) 7%, var(--surface)); color: var(--danger); font-size: 11px; line-height: 1.5; }
+.error button { flex: 0 0 auto; background: var(--surface); }
+.savedMessage { margin: 0; color: var(--success); font-size: 11px; line-height: 1.5; }
+.defaultNotice { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.spinning { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 600px) {
+  .timing { padding: 12px; }
+  .heading { align-items: flex-start; flex-wrap: wrap; }
+  .headingCopy { width: 100%; }
+  .heading > button { margin-left: 45px; }
+  .dates { grid-template-columns: minmax(0, 1fr); }
+  .editorFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nameField { grid-column: 1 / -1; }
+  .presetRow { align-items: stretch; flex-direction: column; }
+  .editButton { align-self: flex-start; min-height: 34px !important; }
+}
+@media (prefers-reduced-motion: reduce) { .spinning { animation: none; } }
