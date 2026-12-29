@@ -1,5 +1,5 @@
 import { database } from "./database";
-import { notifyUsers } from "./notifications";
+import { administratorUserIds, notifyUsers } from "./notifications";
 
 // Keep Cairo wall-clock time when moving a plan to a month of a different length.
 function moveMonth(value: string, offset: number) {
@@ -41,6 +41,7 @@ export async function prepareStandardMonth(calendar: string) {
       .bind(slot,source.client+" · "+month+"/"+year+" content plan · Part "+slot.slice(-1),start,deadline,source.id,slot);
   });
   if (!inserts.length) return;
+  const administrators = await administratorUserIds();
   const created = await database.batch(inserts);
   // RETURNING only includes rows inserted by this call, so concurrent calendar
   // loads and repeated visits cannot send duplicate assignment notifications.
@@ -50,7 +51,7 @@ export async function prepareStandardMonth(calendar: string) {
     const task = result.rows[0];
     if (!task) return;
     const team = JSON.parse(String(task.assigned_users_json || "[]")) as { id: number }[];
-    await notifyUsers([Number(task.assigned_user_id), ...team.map(person => Number(person.id))], {
+    await notifyUsers([Number(task.assigned_user_id), ...team.map(person => Number(person.id)), ...administrators], {
       type: "task_assigned",
       title: "Monthly plan assigned",
       message: String(task.title) + " · Due " + String(task.deadline_at).replace("T", " "),

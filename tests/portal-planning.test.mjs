@@ -11,7 +11,7 @@ test("portal owners see assigned active clients and schedule one designer task p
     "auth-server": "export const getSession=()=>globalThis.viewer; export const requirePermission=()=>null;",
     "client-accounts": "export const ensureClientAccountsDatabase=()=>{}; export const ensureClientTransactionSign=()=>{}; export const getClientAccount=id=>({client:{id},invoices:[],summaries:[]});",
     "client-portal-finance": "export const getClientPortalFinance=async(clientId,year)=>({financials:{year,accounts:[]},years:[],invoicePosting:new Map()});",
-    "notifications": "export const notifyUsers=ids=>globalThis.recipient=ids;",
+    "notifications": "export const notifyUsers=ids=>globalThis.recipient=ids; export const administratorUserIds=async()=>[1];",
   };
   await build({ stdin:{contents:"export * from './app/api/client-portal/route';export {database} from './app/lib/database';export {getTasksState} from './app/lib/tasks';export {prepareStandardMonth} from './app/lib/standard-tasks';", resolveDir:process.cwd()}, outfile:fileURLToPath(bundle),bundle:true,platform:"node",format:"esm",packages:"external",
     plugins:[{name:"portal-fixture",setup(api){
@@ -45,7 +45,7 @@ test("portal owners see assigned active clients and schedule one designer task p
     assert.equal(state.planning.schedules.length,1);
     assert.equal(state.planning.schedules[0].deadlineAt,deadlineAt);
   }
-  assert.deepEqual(globalThis.recipient,[4]);
+  assert.deepEqual(globalThis.recipient,[4,1]);
   login(4,"Graphic Designer");
   const tasks=(await getTasksState(globalThis.viewer)).tasks;
   assert.equal(tasks.length,1);

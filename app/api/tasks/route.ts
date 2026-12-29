@@ -169,6 +169,7 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
       if (ids.some(id => !available.some(a => a.id === id))) return Response.json({error:"You cannot assign a task to this user."}, {status:403});
       const team = ids.map(id => { const a = available.find(a => a.id === id)!; return {id, displayName:a.displayName, roleLabel:a.roleLabel, part:payload.data.assignments.find(item=>item.userId===id)?.part || ""}; });
       const creatorName = sessionName(session);
+      const administrators = await administratorUserIds();
       const result = await database.prepare(`INSERT INTO agency_tasks
           (review_required,grid_post_notes_json, task_notes, grid_cells_json, assigned_users_json, title, details, brief, grid_notes, references_json, start_at, deadline_at,
             assigned_user_id, assigned_user_name, assigned_user_role,
@@ -179,10 +180,10 @@ const ids=[...new Set([payload.data.assignedUserId,...payload.data.additionalUse
           allowedAssignee.id, allowedAssignee.displayName, allowedAssignee.roleLabel,
           session.userId, creatorName, session.roleLabel).run();
       const taskId = Number(result.meta.last_row_id);
-      await notifyUsers(ids, {
+      await notifyUsers([...ids, ...administrators], {
         type: "task_assigned",
         title: "New task assigned",
-        message: `${creatorName} assigned “${payload.data.title}” to you. Deadline: ${payload.data.deadlineAt.replace("T", " ")}.`,
+        message: `${creatorName} assigned “${payload.data.title}” to ${team.map(person => person.displayName).join(", ")}. Deadline: ${payload.data.deadlineAt.replace("T", " ")}.`,
         targetView: "tasks",
         entityId: taskId,
         actorUserId: session.userId,

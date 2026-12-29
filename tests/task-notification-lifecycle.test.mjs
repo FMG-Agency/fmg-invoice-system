@@ -37,8 +37,11 @@ test('task lifecycle persists each recipient inbox and dispatches device push th
   const users = [
     [1, 'Manager', 'Account Manager', 0], [2, 'Designer', 'Designer', 0], [3, 'Admin', 'Administrator', 1],
     [4, 'Editor', 'Video Editor', 0], [5, 'Sub Admin', 'Sub Admin', 1], [6, 'Replacement', 'Designer', 0],
+    [7, 'Inactive Admin', 'Administrator', 1], [8, 'Client Admin', 'Client Owner', 1],
   ];
   for (const [id, name, role, admin] of users) await db.prepare('INSERT INTO auth_users VALUES(?,?,?,?,NULL,NULL,1,?)').bind(id, name, `fixture-${id}`, role, admin).run();
+  await db.prepare('UPDATE auth_users SET active=0 WHERE id=7').run();
+  await db.prepare('UPDATE auth_users SET client_id=99 WHERE id=8').run();
   await app.ensureTasksDatabase(); await app.ensureNotificationsDatabase();
   for (const [id] of users) await db.prepare('INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth) VALUES(?,?,?,?)').bind(id, `https://push.invalid/user-${id}`, 'fixture', 'fixture').run();
   const session = id => { const u = users.find(row => row[0] === id); globalThis.taskLifecycleSession = { userId: id, displayName: u[1], username: `fixture-${id}`, roleLabel: u[2], isAdmin: Boolean(u[3]), clientId: null, employeeId: null, permissions: ['tasks'] }; };
@@ -63,7 +66,17 @@ test('task lifecycle persists each recipient inbox and dispatches device push th
   const data = { title: 'Lifecycle task', details: 'Design and video fixture', startAt: '2026-12-01T11:00', deadlineAt: '2026-12-31T20:00', assignedUserId: 2, additionalUserIds: [4, 2], assignments: [{ userId: 2, part: 'Design' }, { userId: 4, part: 'Video' }] };
   session(1);
   const created = await successful({ action: 'create', data }), id = created.tasks[0].id;
-  await verify('task_assigned', [2, 4]);
+  const assignmentNotices = await verify('task_assigned', [2, 3, 4, 5]);
+  const observerNotice = assignmentNotices.find(notice => notice.user_id === 3);
+  assert.match(observerNotice.message, /Designer/);
+  assert.match(observerNotice.message, /Editor/);
+  assert.doesNotMatch(observerNotice.message, /to you/);
+  const originalAssignment = await db.prepare('SELECT assigned_user_id,assigned_users_json,created_by_user_id,creator_approval,admin_approval FROM agency_tasks WHERE id=?').bind(id).first();
+  assert.equal(originalAssignment.assigned_user_id, 2);
+  assert.deepEqual(JSON.parse(originalAssignment.assigned_users_json).map(person => person.id), [2, 4]);
+  assert.equal(originalAssignment.created_by_user_id, 1);
+  assert.equal(originalAssignment.creator_approval, '');
+  assert.equal(originalAssignment.admin_approval, '');
   session(2); await successful({ action: 'submit', id, submissionMethod: 'flash_drive', submissionPart: 'Design' });
   assert.equal((await verify('task_submitted', [1]))[0].title, 'Task part submitted');
   assert.equal((await call({ action: 'submit', id, submissionMethod: 'flash_drive' })).status, 409);
@@ -99,9 +112,14 @@ test('task lifecycle persists each recipient inbox and dispatches device push th
   // An admin-created task still notifies its sender and needs two ordered reviews.
   session(3); const adminTask = await successful({ action: 'create', data: { ...data, title: 'Admin owned task', additionalUserIds: [] } });
   const adminId = adminTask.tasks.find(task => task.title === 'Admin owned task').id;
-  await verify('task_assigned', [2]);
+  await verify('task_assigned', [2, 5]);
   session(2); await successful({ action: 'submit', id: adminId, submissionMethod: 'flash_drive' }); await verify('task_submitted', [3]);
   session(3); assert.equal((await call({ action: 'approve', id: adminId, role: 'admin' })).status, 409); await verify(null, []);
   await successful({ action: 'approve', id: adminId, role: 'creator' }); await verify('task_reviewed', [2,5]);
   await successful({ action: 'approve', id: adminId, role: 'admin' }); await verify('task_completed', [2,5]);
+
+  // An admin who is also assigned receives one notice; the creating admin gets no self-notification.
+  await successful({ action: 'create', data: { ...data, title: 'Admin assignee deduplication', assignedUserId: 5, additionalUserIds: [2, 5] } });
+  await verify('task_assigned', [2, 5]);
+  assert.ok((await notices()).every(notice => ![7, 8].includes(notice.user_id)), 'Inactive and client-linked admins never receive internal task notices');
 });
