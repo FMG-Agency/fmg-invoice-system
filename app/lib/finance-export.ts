@@ -20,6 +20,8 @@ export type FinanceReport = FinanceTable & {
   footer?: string;
   currency?: string;
   landscape?: boolean;
+  direction?: "ltr" | "rtl";
+  language?: "en" | "ar";
 };
 export type FinanceExportAssets = { logo: string; regularFont: string; boldFont: string };
 
@@ -81,6 +83,12 @@ function excelValue(value: unknown, type?: FinanceValueType): ExcelJS.CellValue 
 /** Builds an Excel snapshot from exactly the rows supplied by the current view. */
 export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick<FinanceExportAssets, "logo">) {
   assertReport(report);
+  const rtl = report.direction !== "ltr", english = report.language === "en";
+  const dataAlignment = (value: unknown, type?: FinanceValueType): Partial<ExcelJS.Alignment> => ({
+    horizontal: type === "date" ? "center" : rtl || typeof value === "number" || isArabic(cleanText(value)) ? "right" : "left",
+    vertical: "middle", wrapText: true,
+    readingOrder: typeof value === "number" || type === "date" ? "ltr" : rtl || isArabic(cleanText(value)) ? "rtl" : "ltr",
+  });
   const excelModule = await import("exceljs");
   const library = excelModule.default ?? excelModule;
   const workbook = new library.Workbook();
@@ -93,21 +101,35 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
   const summary = report.summary || [];
   const headerRow = summary.length ? 8 + Math.max(0, Math.ceil(summary.length / count) - 1) * 3 : 6;
   sheet.columns = report.columns.map(column => ({ key: column.key, width: Math.max(14, Math.min(48, (column.width || (column.type === "text" || !column.type ? 1.5 : 1)) * 16)) }));
-  sheet.views = [{ state: "frozen", ySplit: headerRow, xSplit: count > 6 ? 1 : 0, rightToLeft: true, showGridLines: false, zoomScale: count > 10 ? 85 : 100 }];
+  sheet.views = [{ state: "frozen", ySplit: headerRow, xSplit: count > 6 ? 1 : 0, rightToLeft: rtl, showGridLines: false, zoomScale: count > 10 ? 85 : 100 }];
   sheet.pageSetup = { orientation: report.landscape || count > 6 ? "landscape" : "portrait", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, printTitlesRow: `${headerRow}:${headerRow}`, margins: { left: .25, right: .25, top: .4, bottom: .4, header: .15, footer: .15 } };
   sheet.headerFooter.oddFooter = '&LFMG Agency&C&P / &N&R' + (report.currency || "EGP");
   const fill = (argb: string): ExcelJS.Fill => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+  const englishHeadingHeight = (value: string, start: number, end: number, minimum: number) => {
+    if (!english) return minimum;
+    const capacity = Math.max(8, Math.floor(Array.from({ length: end - start + 1 }, (_, index) => Number(sheet.getColumn(start + index).width)).reduce((sum, width) => sum + width, 0) - 2));
+    const lines = value.split(/\r?\n/).reduce((total, line) => {
+      let count = 1, used = 0;
+      for (const word of line.trim().split(/\s+/)) {
+        if (used && used + 1 + word.length > capacity) { count += 1; used = 0; }
+        if (word.length > capacity) { count += Math.ceil(word.length / capacity) - 1; used = word.length % capacity || capacity; }
+        else used += (used ? 1 : 0) + word.length;
+      }
+      return total + count;
+    }, 0);
+    return Math.max(minimum, Math.min(409, lines * 15 + 9));
+  };
   const mergeText = (row: number, start: number, end: number, value: string, size = 10, bold = false) => {
     if (end > start) sheet.mergeCells(row, start, row, end);
     const cell = sheet.getCell(row, start); cell.value = value;
     cell.font = { name: "Arial", size, bold, color: { argb: palette.ink } };
-    cell.alignment = { horizontal: "right", vertical: "middle", wrapText: true, readingOrder: "rtl" };
+    cell.alignment = { horizontal: rtl ? "right" : "left", vertical: "middle", wrapText: true, readingOrder: rtl ? "rtl" : "ltr" };
     return cell;
   };
   const titleEnd = assets?.logo && count >= 5 ? count - 3 : count;
   mergeText(1, 1, titleEnd, report.title, 18, true); sheet.getRow(1).height = 32;
   mergeText(2, 1, titleEnd, report.subtitle || "", 10); sheet.getRow(2).height = 29;
-  mergeText(3, 1, count, `FMG FINANCE  |  ${report.currency || "EGP"}  |  ${report.rows.length} سجل`, 9).font = { name: "Arial", size: 9, color: { argb: palette.muted } };
+  mergeText(3, 1, count, `FMG FINANCE  |  ${report.currency || "EGP"}  |  ${report.rows.length} ${english ? "records" : "سجل"}`, 9).font = { name: "Arial", size: 9, color: { argb: palette.muted } };
   sheet.getRow(3).height = 20;
   for (let col = 1; col <= count; col++) sheet.getCell(3, col).border = { bottom: { style: "medium", color: { argb: palette.yellow } } };
   if (assets?.logo && count >= 5) {
@@ -122,23 +144,23 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
     const label = mergeText(labelRow, start, end, metric.label, 10, true); label.fill = fill(palette.light);
     const value = mergeText(labelRow + 1, start, end, "", 12, true);
     value.value = excelValue(metric.value, metric.type); value.numFmt = metric.type === "money" ? moneyFormat : numberFormat;
-    value.fill = fill("FFF9CE"); value.alignment = { horizontal: "right", vertical: "middle", readingOrder: typeof metric.value === "number" ? "ltr" : "rtl", wrapText: true };
-    sheet.getRow(labelRow).height = 30; sheet.getRow(labelRow + 1).height = 29;
+    value.fill = fill("FFF9CE"); value.alignment = dataAlignment(metric.value, metric.type);
+    sheet.getRow(labelRow).height = Math.max(sheet.getRow(labelRow).height || 0, englishHeadingHeight(metric.label, start, end, 30)); sheet.getRow(labelRow + 1).height = 29;
   });
   report.columns.forEach((column, index) => {
     const cell = sheet.getCell(headerRow, index + 1); cell.value = column.label;
     cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFF" } };
-    cell.fill = fill(palette.dark); cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true, readingOrder: "rtl" };
+    cell.fill = fill(palette.dark); cell.alignment = { horizontal: rtl ? "center" : "left", vertical: "middle", wrapText: true, readingOrder: rtl ? "rtl" : "ltr" };
     cell.border = { bottom: { style: "medium", color: { argb: palette.yellow } } };
   });
-  sheet.getRow(headerRow).height = 34;
+  sheet.getRow(headerRow).height = Math.max(34, ...report.columns.map((column, index) => englishHeadingHeight(column.label, index + 1, index + 1, 34)));
   report.rows.forEach((record, index) => {
     const row = sheet.getRow(headerRow + 1 + index); let maxLines = 1;
     report.columns.forEach((column, col) => {
       const cell = row.getCell(col + 1); const value = record[column.key]; cell.value = excelValue(value, column.type);
       cell.font = { name: "Arial", size: 10, color: { argb: palette.ink } };
       cell.fill = fill(index % 2 === 0 ? "FFFFFF" : palette.light);
-      cell.alignment = { horizontal: column.type === "date" ? "center" : "right", vertical: "middle", wrapText: true, readingOrder: typeof value === "number" || column.type === "date" ? "ltr" : "rtl" };
+      cell.alignment = dataAlignment(value, column.type);
       cell.border = { bottom: { style: "hair", color: { argb: palette.line } } };
       cell.numFmt = column.type === "money" ? moneyFormat : column.type === "number" ? numberFormat : column.type === "date" ? "yyyy-mm-dd" : "@";
       const capacity = Math.max(8, Number(sheet.getColumn(col + 1).width) - 2);
@@ -149,7 +171,7 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
   });
   const lastRow = headerRow + report.rows.length;
   sheet.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: Math.max(headerRow, lastRow), column: count } };
-  if (!report.rows.length) { mergeText(headerRow + 1, 1, count, "لا توجد حركات في هذا العرض", 10); sheet.getRow(headerRow + 1).height = 32; }
+  if (!report.rows.length) { mergeText(headerRow + 1, 1, count, english ? "No transactions in this view" : "لا توجد حركات في هذا العرض", 10); sheet.getRow(headerRow + 1).height = 32; }
   let finalRow = Math.max(headerRow + 1, lastRow);
   for (const section of report.sections || []) {
     let rowIndex = finalRow + 3;
@@ -171,7 +193,7 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
       cell.fill = fill(palette.dark); cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFF" } };
       cell.border = { bottom: { style: "medium", color: { argb: palette.yellow } } };
     });
-    sheet.getRow(rowIndex).height = 30;
+    sheet.getRow(rowIndex).height = Math.max(30, ...section.columns.map((column, index) => englishHeadingHeight(column.label, spans[index].start, spans[index].end, 30)));
     const records = section.totals ? [...section.rows, section.totals] : section.rows;
     records.forEach((record, index) => {
       rowIndex += 1; let maxLines = 1;
@@ -181,7 +203,7 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
         const cell = mergeText(rowIndex, start, end, "", 10, total);
         cell.value = excelValue(value, column.type);
         cell.fill = fill(total ? "FFF9CE" : index % 2 === 0 ? "FFFFFF" : palette.light);
-        cell.alignment = { horizontal: "right", vertical: "middle", wrapText: true, readingOrder: typeof value === "number" || column.type === "date" ? "ltr" : "rtl" };
+        cell.alignment = { ...dataAlignment(value, column.type), ...(rtl ? { horizontal: "right" as const } : {}) };
         cell.border = { bottom: { style: total ? "thin" : "hair", color: { argb: palette.line } } };
         cell.numFmt = column.type === "money" ? moneyFormat : column.type === "number" ? numberFormat : column.type === "date" ? "yyyy-mm-dd" : "@";
         const capacity = Array.from({ length: end - start + 1 }, (_, offset) => Number(sheet.getColumn(start + offset).width)).reduce((sum, width) => sum + width, 0) - 2;
@@ -190,7 +212,7 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
       });
       sheet.getRow(rowIndex).height = Math.max(27, Math.min(409, maxLines * 15 + 9));
     });
-    if (!records.length) { mergeText(++rowIndex, 1, count, "لا توجد بيانات لهذا القسم", 10); sheet.getRow(rowIndex).height = 30; }
+    if (!records.length) { mergeText(++rowIndex, 1, count, english ? "No data in this section" : "لا توجد بيانات لهذا القسم", 10); sheet.getRow(rowIndex).height = 30; }
     finalRow = rowIndex;
   }
   if (report.footer) {
@@ -203,9 +225,11 @@ export async function createFinanceWorkbook(report: FinanceReport, assets?: Pick
   return workbook;
 }
 
-/** Creates a paginated RTL PDF, repeating headers and preserving long cell content. */
+/** Creates a paginated PDF in the report direction, preserving each cell's content. */
 export async function createFinancePdf(report: FinanceReport, suppliedAssets?: FinanceExportAssets) {
   assertReport(report);
+  const rtl = report.direction !== "ltr", english = report.language === "en";
+  const headingAlign = rtl ? "right" : "left";
   const [pdfModule, assets] = await Promise.all([import("jspdf"), suppliedAssets ? Promise.resolve(suppliedAssets) : loadFinanceExportAssets()]);
   const wide = report.landscape || report.columns.length > 6;
   const doc = new pdfModule.jsPDF({ unit: "mm", format: report.columns.length > 10 ? "a3" : "a4", orientation: wide ? "landscape" : "portrait", compress: true });
@@ -222,7 +246,10 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
     const weights = table.columns.map(column => Math.max(.6, column.width || (column.type === "text" || !column.type ? 1.7 : column.type === "date" ? 1.2 : 1.1)));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
     widths = weights.map(weight => contentWidth * weight / totalWeight);
-    rightEdges = widths.map((_, index) => pageWidth - margin - widths.slice(0, index).reduce((sum, width) => sum + width, 0));
+    rightEdges = widths.map((width, index) => {
+      const before = widths.slice(0, index).reduce((sum, value) => sum + value, 0);
+      return rtl ? pageWidth - margin - before : margin + before + width;
+    });
   }
   setTable(report);
   let y = 0;
@@ -236,28 +263,29 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
   }
   function pageHeader(continuation = false) {
     doc.setFillColor(`#${palette.yellow}`); doc.rect(0, 0, pageWidth, 2.5, "F");
-    doc.addImage(assets.logo, "PNG", margin, 8, 36, 14.4);
-    text("FMG FINANCE", pageWidth - margin, 12, 8, true, palette.muted);
+    doc.addImage(assets.logo, "PNG", rtl ? margin : pageWidth - margin - 36, 8, 36, 14.4);
+    const headingX = rtl ? pageWidth - margin : margin;
+    text("FMG FINANCE", headingX, 12, 8, true, palette.muted, headingAlign);
     const titleLines = wrap(report.title, contentWidth - 46, 15, true);
-    titleLines.forEach((line, index) => text(line, pageWidth - margin, 20 + index * 6, 15, true));
-    const subtitle = [report.subtitle, report.currency || "EGP", `${report.rows.length} سجل`, continuation ? "تابع" : ""].filter(Boolean).join("  |  ");
+    titleLines.forEach((line, index) => text(line, headingX, 20 + index * 6, 15, true, palette.ink, headingAlign));
+    const subtitle = [report.subtitle, report.currency || "EGP", `${report.rows.length} ${english ? "records" : "سجل"}`, continuation ? (english ? "Continued" : "تابع") : ""].filter(Boolean).join("  |  ");
     const subtitleLines = wrap(subtitle, contentWidth - 46, 8);
     const subtitleY = 26 + (titleLines.length - 1) * 6;
-    subtitleLines.forEach((line, index) => text(line, pageWidth - margin, subtitleY + index * 4, 8, false, palette.muted));
+    subtitleLines.forEach((line, index) => text(line, headingX, subtitleY + index * 4, 8, false, palette.muted, headingAlign));
     y = Math.max(34, subtitleY + subtitleLines.length * 4 + 3);
   }
   function tableHeader() {
     if (currentSection) {
-      for (const line of wrap(currentSection.title, contentWidth, 11, true)) { text(line, pageWidth - margin, y + 4, 11, true); y += 5; }
+      for (const line of wrap(currentSection.title, contentWidth, 11, true)) { text(line, rtl ? pageWidth - margin : margin, y + 4, 11, true, palette.ink, headingAlign); y += 5; }
       if (currentSection.subtitle) {
-        for (const line of wrap(currentSection.subtitle, contentWidth, 8)) { text(line, pageWidth - margin, y + 3, 8, false, palette.muted); y += 4; }
+        for (const line of wrap(currentSection.subtitle, contentWidth, 8)) { text(line, rtl ? pageWidth - margin : margin, y + 3, 8, false, palette.muted, headingAlign); y += 4; }
       }
       y += 3;
     }
     const lines = currentTable.columns.map((column, index) => wrap(column.label, widths[index] - padding * 2, fontSize, true));
     const height = Math.max(10, Math.max(...lines.map(value => value.length)) * lineHeight + padding * 2);
     doc.setFillColor(`#${palette.dark}`); doc.rect(margin, y, contentWidth, height, "F");
-    lines.forEach((cell, index) => cell.forEach((line, number) => text(line, rightEdges[index] - widths[index] / 2, y + padding + fontSize * .352778 + number * lineHeight, fontSize, true, "FFFFFF", "center")));
+    lines.forEach((cell, index) => cell.forEach((line, number) => text(line, rtl ? rightEdges[index] - widths[index] / 2 : rightEdges[index] - widths[index] + padding, y + padding + fontSize * .352778 + number * lineHeight, fontSize, true, "FFFFFF", rtl ? "center" : "left")));
     doc.setDrawColor(`#${palette.yellow}`); doc.setLineWidth(.65); doc.line(margin, y + height, pageWidth - margin, y + height); y += height;
   }
   function nextPage(withTable = true) { doc.addPage(); pageHeader(true); if (withTable) tableHeader(); }
@@ -284,7 +312,8 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
           doc.line(right, y, right, y + height);
           cell.slice(offset, offset + segment).forEach((line, number) => {
             const centered = column.type === "date";
-            text(line, centered ? right - widths[col] / 2 : right - padding, y + padding + fontSize * .352778 + number * lineHeight, fontSize, isTotal, palette.ink, centered ? "center" : "right");
+            const rightAligned = rtl || typeof record[column.key] === "number" || isArabic(line);
+            text(line, centered ? right - widths[col] / 2 : rightAligned ? right - padding : right - widths[col] + padding, y + padding + fontSize * .352778 + number * lineHeight, fontSize, isTotal, palette.ink, centered ? "center" : rightAligned ? "right" : "left");
           });
         });
         doc.line(margin, y, margin, y + height); doc.line(margin, y + height, pageWidth - margin, y + height);
@@ -292,7 +321,7 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
         if (offset < totalLines) nextPage();
       }
     }
-    if (!records.length) { text("لا توجد حركات في هذا العرض", pageWidth / 2, y + 12, 10, false, palette.muted, "center"); y += 20; }
+    if (!records.length) { text(english ? (currentSection ? "No data in this section" : "No transactions in this view") : "لا توجد حركات في هذا العرض", pageWidth / 2, y + 12, 10, false, palette.muted, "center"); y += 20; }
   }
   pageHeader();
   if (report.summary?.length) {
@@ -304,11 +333,14 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
       const height = Math.max(...labels.map((label, index) => 10 + label.length * 3.8 + values[index].length * 4.8));
       if (y + height > bottom) nextPage(false);
       metrics.forEach((_, index) => {
-        const right = pageWidth - margin - index * (cardWidth + gap);
+        const right = rtl ? pageWidth - margin - index * (cardWidth + gap) : margin + cardWidth + index * (cardWidth + gap);
         doc.setFillColor(`#${palette.light}`); doc.roundedRect(right - cardWidth, y, cardWidth, height, 1.5, 1.5, "F");
         doc.setFillColor(`#${palette.yellow}`); doc.rect(right - cardWidth, y, cardWidth, 1, "F");
-        labels[index].forEach((line, number) => text(line, right - 3, y + 6 + number * 3.8, 8, true, palette.muted));
-        values[index].forEach((line, number) => text(line, right - 3, y + 9 + labels[index].length * 3.8 + number * 4.8, 11, true));
+        labels[index].forEach((line, number) => text(line, rtl ? right - 3 : right - cardWidth + 3, y + 6 + number * 3.8, 8, true, palette.muted, headingAlign));
+        values[index].forEach((line, number) => {
+          const align = rtl || typeof metrics[index].value === "number" || isArabic(line) ? "right" : "left";
+          text(line, align === "right" ? right - 3 : right - cardWidth + 3, y + 9 + labels[index].length * 3.8 + number * 4.8, 11, true, palette.ink, align);
+        });
       });
       y += height + 4;
     }
@@ -333,7 +365,7 @@ export async function createFinancePdf(report: FinanceReport, suppliedAssets?: F
     const lines = wrap(report.footer, contentWidth, 8);
     y += 4;
     // y is already the text baseline; do not reserve another line below it.
-    for (const line of lines) { if (y > bottom) { nextPage(false); } text(line, pageWidth - margin, y, 8, false, palette.muted); y += 4; }
+    for (const line of lines) { if (y > bottom) { nextPage(false); } text(line, rtl ? pageWidth - margin : margin, y, 8, false, palette.muted, headingAlign); y += 4; }
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) {
     doc.setPage(page); doc.setDrawColor(`#${palette.line}`); doc.setLineWidth(.25); doc.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);

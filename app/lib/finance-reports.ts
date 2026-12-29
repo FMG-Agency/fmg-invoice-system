@@ -33,22 +33,22 @@ export function clientAccountsReport(accounts: ClientLedgerAccount[], input: Led
 export function clientStatementReport(account: ClientLedgerAccount, entries: ClientLedgerEntry[], input: LedgerReportInput): FinanceReport {
   const visibleTotals = summarizeStatementEntries(entries);
   return {
-    title: `كشف حساب · ${account.name}`, subtitle: [input.periodLabel, input.currency, `${entries.length} حركة ظاهرة`, input.filterLabel].filter(Boolean).join(" · "),
-    filename: `FMG-Client-${account.clientId}-${input.year}-${input.currency}`, currency: input.currency, landscape: true,
+    title: `Account Statement · ${account.name}`, subtitle: [input.periodLabel, input.currency, `${entries.length} transactions shown`, input.filterLabel].filter(Boolean).join(" · "),
+    filename: `FMG-Client-${account.clientId}-${input.year}-${input.currency}`, currency: input.currency, landscape: true, language: "en", direction: "ltr",
     columns: [
-      { key: "date", label: "التاريخ", width: .9, type: "date" }, { key: "category", label: "التصنيف / المصدر", width: 1.3 },
-      { key: "description", label: "البيان", width: 2.3 }, { key: "reference", label: "المرجع / طريقة السداد", width: 1.4 },
-      { key: "debit", label: "مدين", type: "money" }, { key: "credit", label: "دائن", type: "money" }, { key: "balance", label: "الرصيد الجاري", type: "money" },
+      { key: "date", label: "Date", width: .9, type: "date" }, { key: "category", label: "Category / Source", width: 1.3 },
+      { key: "description", label: "Description", width: 2.3 }, { key: "reference", label: "Reference / Payment Method", width: 1.4 },
+      { key: "debit", label: "Debit", type: "money" }, { key: "credit", label: "Credit", type: "money" }, { key: "balance", label: "Running Balance", type: "money" },
     ],
     rows: entries.map(entry => ({ date: entry.date || "غير مسجل", category: `${entry.isOpening ? "رصيد افتتاحي" : entry.category || "—"}\n${entry.sourceLabel}`, description: entry.description || "—", reference: [entry.reference, entry.paymentMethod].filter(Boolean).join(" / ") || "—", debit: entry.isOpening ? null : entry.debitCents / 100, credit: entry.isOpening ? null : entry.creditCents / 100, balance: entry.balanceCents / 100 })),
     summary: [
-      { label: "رصيد بداية الفترة كاملة", value: account.openingCents / 100, type: "money" },
-      { label: "مدين الحركات الظاهرة", value: visibleTotals.debitCents / 100, type: "money" },
-      { label: "دائن الحركات الظاهرة", value: visibleTotals.creditCents / 100, type: "money" },
-      { label: "صافي الحركات الظاهرة", value: visibleTotals.netCents / 100, type: "money" },
-      { label: "رصيد نهاية الفترة كاملة", value: account.balanceCents / 100, type: "money" },
+      { label: "Opening Balance (Full Period)", value: account.openingCents / 100, type: "money" },
+      { label: "Debit (Shown Transactions)", value: visibleTotals.debitCents / 100, type: "money" },
+      { label: "Credit (Shown Transactions)", value: visibleTotals.creditCents / 100, type: "money" },
+      { label: "Net (Shown Transactions)", value: visibleTotals.netCents / 100, type: "money" },
+      { label: "Closing Balance (Full Period)", value: account.balanceCents / 100, type: "money" },
     ],
-    footer: "الرصيد الجاري ورصيد نهاية الفترة محسوبان من جميع الحركات، حتى مع الفلترة. إجماليات المدين والدائن هنا للحركات الظاهرة فقط، ولا تشمل صف الرصيد الافتتاحي.",
+    footer: "Running and closing balances include all transactions, even when filtered. Debit and credit totals cover shown transactions only and exclude the opening balance row.",
   };
 }
 

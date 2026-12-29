@@ -403,7 +403,9 @@ test('client statements edit Treasury sources atomically with real finance autho
     await writeFile(xlsxFile,await workbook.xlsx.writeBuffer());
     const reopenedWorkbook=new ExcelJS.Workbook();await reopenedWorkbook.xlsx.readFile(xlsxFile);
     const sheet=reopenedWorkbook.getWorksheet('FMG Finance');
-    assert.equal(sheet.getImages().length,1);assert.equal(sheet.views[0].rightToLeft,true);
+    assert.equal(sheet.getImages().length,1);assert.equal(sheet.views[0].rightToLeft,false);
+    assert.deepEqual(Array.from({length:7},(_,index)=>sheet.getCell(8,index+1).value),['Date','Category / Source','Description','Reference / Payment Method','Debit','Credit','Running Balance']);
+    assert.equal(sheet.getCell('A1').value,'Account Statement · Verification brand');
     const cellStrings=[];sheet.eachRow(row=>row.eachCell(cell=>{if(typeof cell.value==='string')cellStrings.push(cell.value);}));
     for(const oldLabel of oldLabels)assert.equal(cellStrings.some(text=>text.includes(oldLabel)),false,'Old names must be absent from the actual exported workbook');
     for(const [index,line] of reopenedState.entries.entries()) {
@@ -421,7 +423,7 @@ test('client statements edit Treasury sources atomically with real finance autho
     const pdf=await app.createFinancePdf(report,assets);
     await writeFile(pdfFile,new Uint8Array(pdf.output('arraybuffer')));
     assert.equal((await readFile(pdfFile)).subarray(0,5).toString(),'%PDF-');assert.equal(pdf.getNumberOfPages(),1);
-    const expected={fixtureOnly:true,diskPersistence:true,financialSourcesUnchanged:true,treasuryWalletsUnchanged:true,unrelatedClientUnchanged:true,pdfPages:pdf.getNumberOfPages(),oldLabels,labels,rows:report.rows,summary:report.summary,account:reopenedState.accounts.find(row=>row.clientId===3),treasury:beforeCash,artifacts:{pdf:path.resolve(pdfFile),xlsx:path.resolve(xlsxFile)}};
+    const expected={fixtureOnly:true,diskPersistence:true,financialSourcesUnchanged:true,treasuryWalletsUnchanged:true,unrelatedClientUnchanged:true,direction:report.direction,language:report.language,columnLabels:report.columns.map(column=>column.label),pdfPages:pdf.getNumberOfPages(),oldLabels,labels,rows:report.rows,summary:report.summary,account:reopenedState.accounts.find(row=>row.clientId===3),treasury:beforeCash,artifacts:{pdf:path.resolve(pdfFile),xlsx:path.resolve(xlsxFile)}};
     const expectedFile=path.join(artifactDir,'reportexpected.json');await writeFile(expectedFile,JSON.stringify(expected,null,2));
     console.log(JSON.stringify({verification:'ledger-label-export',passed:true,pdf:path.resolve(pdfFile),xlsx:path.resolve(xlsxFile),expected:path.resolve(expectedFile),rows:report.rows.length,pdfPages:pdf.getNumberOfPages(),balanceCents:44321}));
   });

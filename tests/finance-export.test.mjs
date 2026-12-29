@@ -147,6 +147,47 @@ test('client account exports retain negative debit and credit columns and the re
  assert.ok(texts.filter(value=>value==='-125.50').length>=2);assert.ok(texts.filter(value=>value==='-50.00').length>=2);assert.ok(texts.filter(value=>value==='924.50').length>=2);
 });
 
+test('English account statements export LTR headings while preserving Arabic row text and signed amounts',async()=>{
+ const account={clientId:1,name:'عميل تجريبي',openingCents:0,debitCents:12345,creditCents:-2345,balanceCents:14690};
+ const entries=[
+  {date:'2026-12-01',category:'جلسات تصوير',sourceLabel:'Invoice',description:'تصوير منتجات\nتفاصيل التصوير',reference:'INV-0034',paymentMethod:'إنستا باي',debitCents:12345,creditCents:0,balanceCents:12345,isOpening:false},
+  {date:'2026-12-02',category:'تسوية',sourceLabel:'تسوية',description:'Reversed receipt',reference:'RET-1',paymentMethod:'نقدي',debitCents:0,creditCents:-2345,balanceCents:14690,isOpening:false},
+ ];
+ const source=clientStatementReport(account,entries,{year:2026,currency:'EGP',periodLabel:'December 2026'});
+ const unchanged=JSON.stringify(source);
+ const workbook=await createFinanceWorkbook(source,assets),bytes=await workbook.xlsx.writeBuffer();
+ const reopened=new ExcelJS.Workbook();await reopened.xlsx.load(bytes);
+ const sheet=reopened.getWorksheet('FMG Finance');
+ assert.equal(sheet.views[0].rightToLeft,false);
+ assert.deepEqual(Array.from({length:7},(_,index)=>sheet.getCell(8,index+1).value),['Date','Category / Source','Description','Reference / Payment Method','Debit','Credit','Running Balance']);
+ assert.equal(sheet.getCell('A1').value,'Account Statement · عميل تجريبي');
+ assert.equal(sheet.getCell('B9').value,'جلسات تصوير\nInvoice');assert.equal(sheet.getCell('C9').value,entries[0].description);
+ assert.equal(sheet.getCell('D9').value,'INV-0034 / إنستا باي');assert.equal(sheet.getCell('B10').value,'تسوية\nتسوية');
+ assert.equal(sheet.getCell('D10').value,'RET-1 / نقدي');
+ assert.equal(sheet.getCell('C9').alignment.readingOrder,'rtl');assert.equal(sheet.getCell('C9').alignment.horizontal,'right');
+ assert.equal(sheet.getCell('C10').alignment.readingOrder,'ltr');assert.equal(sheet.getCell('C10').alignment.horizontal,'left');
+ assert.equal(sheet.getCell('E9').value,123.45);assert.equal(sheet.getCell('E9').alignment.readingOrder,'ltr');
+ assert.equal(sheet.getCell('F10').value,-23.45);assert.equal(sheet.getCell('F10').type,ExcelJS.ValueType.Number);
+ assert.equal(sheet.getCell('G10').value,146.9);assert.match(sheet.getCell('F10').numFmt,/;\[Red\]\(#,##0\.00\);/);
+ assert.ok(sheet.getCell('A9').value instanceof Date);assert.equal(sheet.getCell('A9').value.toISOString().slice(0,10),entries[0].date);
+ const rendered=[],listener=['preProcessText',function(args){rendered.push({text:args.text,x:args.x,y:args.y});}];
+ let pdf;
+ jsPDF.API.events.push(listener);
+ try{pdf=await createFinancePdf(source,assets);}finally{jsPDF.API.events.splice(jsPDF.API.events.indexOf(listener),1);}
+ const positions=rendered.flatMap(item=>[item.text].flat(Infinity).filter(text=>typeof text==='string').map(text=>({...item,text})));
+ const at=label=>positions.find(item=>item.text===label);
+ const headers=['Date','Description','Debit','Credit'].map(at);assert.ok(headers.every(Boolean));
+ for(let index=1;index<headers.length;index++)assert.ok(headers[index-1].x<headers[index].x,'PDF heading columns increase from left to right');
+ assert.ok(at(entries[0].date).x<pdf.internal.pageSize.getWidth()/2,'Dates appear in the leftmost data column');
+ assert.ok(at('146.90').x>at(entries[0].date).x,'Balances remain to the right of the date column');
+ const opening=positions.find(item=>item.text.startsWith('Opening Balance')),closing=positions.find(item=>item.text.startsWith('Closing Balance'));
+ assert.ok(opening&&closing);assert.ok(opening.x<closing.x,'Summary cards follow the same LTR order');
+ assert.ok(positions.some(item=>item.text==='-23.45'),'PDF keeps the negative credit sign');
+ assert.equal(JSON.stringify(source),unchanged,'Locale and direction are layout options, not row translations');
+ await writeFile('work/finance-statement-english-ltr.xlsx',bytes);
+ await writeFile('work/finance-statement-english-ltr.pdf',new Uint8Array(pdf.output('arraybuffer')));
+});
+
 test('negative expenses export in their own column with an increased closing balance',async()=>{
  const entry={id:'returned-expense',date:'2026-12-03',kind:'expense',amountCents:-12550,description:'Expense returned',balanceCents:22550,methodId:1,methodName:'نقدي',categoryName:'مصروفات',subcategoryName:'عام'};
  const state={month:'2026-12',openingSet:true,openingCents:10000,incomeCents:0,expenseCents:-12550,closingCents:22550,entries:[entry],clients:[],balances:[{methodId:1,methodName:'نقدي',openingCents:10000,incomeCents:0,expenseCents:-12550,closingCents:22550}]};

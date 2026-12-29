@@ -67,7 +67,7 @@ test('exports separate visible net movements from actual full-period closing bal
   const opening = { isOpening: true, debitCents: 50000, creditCents: 0, balanceCents: 50000 };
   const payment = { isOpening: false, debitCents: 0, creditCents: -2550, balanceCents: 98700 };
   const statement = clientStatementReport(account, [opening, payment], { year: 2026, currency: 'EGP', periodLabel: 'December 2026' });
-  assert.equal(statement.summary.find(row => row.label === 'صافي الحركات الظاهرة').value, 25.5);
+  assert.equal(statement.summary.find(row => row.label === 'Net (Shown Transactions)').value, 25.5);
   assert.equal(statement.rows.length, 2);
-  assert.equal(statement.summary.find(row => row.label === 'رصيد نهاية الفترة كاملة').value, 987);
+  assert.equal(statement.summary.find(row => row.label === 'Closing Balance (Full Period)').value, 987);
 });

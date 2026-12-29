@@ -19,8 +19,32 @@ test('filtered statement keeps actual balance and excludes opening rows from vis
  const report=clientStatementReport(account,[{...entry,isOpening:true,debitCents:50000},entry],input);
  assert.equal(report.rows[0].debit,null);
  assert.equal(report.rows[1].balance,970);
- assert.equal(report.summary.find(row=>row.label==='مدين الحركات الظاهرة').value,120);
- assert.equal(report.summary.find(row=>row.label==='رصيد نهاية الفترة كاملة').value,1000);
+ assert.equal(report.summary.find(row=>row.label==='Debit (Shown Transactions)').value,120);
+ assert.equal(report.summary.find(row=>row.label==='Closing Balance (Full Period)').value,1000);
+});
+
+test('client statements use English headings and LTR without translating or mutating any row data',()=>{
+ const entries=[
+  {date:'',category:'مخصص',sourceLabel:'Opening balance',description:'رصيد سابق',reference:'',paymentMethod:'نقدي',debitCents:50000,creditCents:0,balanceCents:50000,isOpening:true},
+  {date:'2026-12-02',category:'جلسات تصوير',sourceLabel:'Invoice',description:'تصوير منتجات\nتفاصيل الخدمة',reference:'Brand-MG0034',paymentMethod:'إنستا باي',debitCents:12345,creditCents:0,balanceCents:62345,isOpening:false},
+  {date:'2026-12-03',category:'تسوية',sourceLabel:'تسوية',description:'إيراد مرتد',reference:'RET-1',paymentMethod:'نقدي',debitCents:0,creditCents:-2345,balanceCents:64690,isOpening:false},
+ ];
+ const before=JSON.stringify({account,entries,input});
+ const report=clientStatementReport(account,entries,input);
+ assert.equal(report.title,'Account Statement · عميل تجريبي');assert.equal(report.direction,'ltr');assert.equal(report.language,'en');
+ assert.deepEqual(report.columns.map(column=>column.label),['Date','Category / Source','Description','Reference / Payment Method','Debit','Credit','Running Balance']);
+ assert.deepEqual(report.summary.map(item=>item.label),['Opening Balance (Full Period)','Debit (Shown Transactions)','Credit (Shown Transactions)','Net (Shown Transactions)','Closing Balance (Full Period)']);
+ assert.match(report.subtitle,/3 transactions shown/);assert.match(report.subtitle,/بحث: تصوير/);
+ assert.doesNotMatch(report.footer,/[\u0600-\u06ff]/);
+ assert.deepEqual(report.rows,[
+  {date:'غير مسجل',category:'رصيد افتتاحي\nOpening balance',description:'رصيد سابق',reference:'نقدي',debit:null,credit:null,balance:500},
+  {date:'2026-12-02',category:'جلسات تصوير\nInvoice',description:'تصوير منتجات\nتفاصيل الخدمة',reference:'Brand-MG0034 / إنستا باي',debit:123.45,credit:0,balance:623.45},
+  {date:'2026-12-03',category:'تسوية\nتسوية',description:'إيراد مرتد',reference:'RET-1 / نقدي',debit:0,credit:-23.45,balance:646.9},
+ ]);
+ assert.equal(JSON.stringify({account,entries,input}),before);
+ const treasury=treasuryReport({month:'2026-12',openingSet:true,openingCents:0,incomeCents:0,expenseCents:0,closingCents:0,entries:[],clients:[]},[],'ديسمبر 2026','');
+ assert.equal(treasury.direction,undefined);assert.equal(treasury.language,undefined);
+ assert.ok(treasury.columns.some(column=>/[\u0600-\u06ff]/.test(column.label)),'Unspecified report options keep the existing Arabic Treasury report');
 });
 test('treasury export includes only visible entries, keeps source row number, and distinguishes full-month totals',()=>{
  const first={id:'a',date:'2026-12-02',kind:'income',amountCents:10000,description:'Hidden income',balanceCents:20000};
@@ -109,9 +133,9 @@ test('client statement exports treasury settlements as negative credits without 
  const adjusted={...account,openingCents:10000,debitCents:0,creditCents:7500,balanceCents:2500};
  const report=clientStatementReport(adjusted,[payment,settlement],input);
  assert.equal(report.rows[1].credit,-25);assert.equal(report.rows[1].debit,0);assert.equal(report.rows[1].balance,25);assert.match(report.rows[1].category,/تسوية/);
- assert.equal(report.summary.find(row=>row.label==='دائن الحركات الظاهرة').value,75);assert.equal(report.summary.find(row=>row.label==='مدين الحركات الظاهرة').value,0);
+ assert.equal(report.summary.find(row=>row.label==='Credit (Shown Transactions)').value,75);assert.equal(report.summary.find(row=>row.label==='Debit (Shown Transactions)').value,0);
  const filtered=clientStatementReport(adjusted,[settlement],input);
- assert.equal(filtered.summary.find(row=>row.label==='دائن الحركات الظاهرة').value,-25);assert.equal(filtered.summary.find(row=>row.label==='رصيد نهاية الفترة كاملة').value,25);
+ assert.equal(filtered.summary.find(row=>row.label==='Credit (Shown Transactions)').value,-25);assert.equal(filtered.summary.find(row=>row.label==='Closing Balance (Full Period)').value,25);
 });
 
 test('invoice export does not combine currencies or expose lifecycle status as account posting status',()=>{
