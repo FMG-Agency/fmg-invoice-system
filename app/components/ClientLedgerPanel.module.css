@@ -153,6 +153,17 @@
 .tableScroll td > small, .tableScroll tbody th > small { margin-top: 4px; font-weight: 400; }
 .tableScroll tfoot th, .tableScroll tfoot td { background: color-mix(in srgb, var(--yellow) 9%, var(--surface)); border-top: 1px solid var(--line-strong, var(--line)); border-bottom: 0; }
 .tableScroll tfoot th { text-align: right; }
+.tableScroll tfoot .filteredTotalRow th, .tableScroll tfoot .filteredTotalRow td { border-top: 2px solid color-mix(in srgb, var(--yellow) 55%, var(--line)); }
+.tableScroll tfoot .fullPeriodRow th, .tableScroll tfoot .fullPeriodRow td { background: var(--surface-2); }
+.filteredSummary { margin: 18px 20px 20px; padding: 17px; border: 1px solid color-mix(in srgb, var(--yellow) 30%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--yellow) 4%, var(--surface)); min-width: 0; }
+.filteredSummary > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 16px; margin-bottom: 13px; }
+.filteredSummary > header > strong { font-size: 13px; }
+.summaryFigures { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; }
+.summaryFigures > div { display: grid; gap: 5px; align-content: center; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.summaryFigures .amount { max-width: 100%; flex-wrap: wrap; font-size: 17px; }
+.summaryFigures .amount > bdi { overflow-wrap: anywhere; white-space: normal; }
+.summaryFigures > .summaryNet { background: color-mix(in srgb, var(--yellow) 10%, var(--surface)); border-color: color-mix(in srgb, var(--yellow) 35%, var(--line)); }
+.filteredSummary > p { margin-top: 12px; color: var(--muted); font-size: 11px; }
 .workspace button.nameButton { padding: 0; min-height: 28px; border: 0; background: transparent; font-size: 13px; text-align: right; justify-content: flex-start; white-space: normal; }
 .workspace button.nameButton:hover { color: var(--muted); text-decoration: underline; }
 .statusBadge { display: inline-flex; align-items: center; border-radius: 6px; padding: 3px 7px; white-space: nowrap; font-size: 10px; font-weight: 700; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
@@ -320,6 +331,10 @@
   .paymentScheduleCards .amount { font-size: 12px; }
   .statusTabs { padding-inline: 13px; gap: 6px; } .statusTabs > button { min-height: 32px; font-size: 10px; padding: 5px 8px; }
   .resultCaption { margin-inline: 13px; font-size: 10px; }
+  .filteredSummary { margin: 14px 13px; padding: 12px; }
+  .summaryFigures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .summaryFigures > .summaryNet { grid-column: 1 / -1; }
+  .summaryFigures .amount { font-size: 15px; }
   .sectionHeading { padding: 18px 14px; gap: 12px; } .sectionHeading h3 { font-size: 18px; }
   .sectionHeading p { font-size: 11px; } .actions { gap: 7px; }
   .sectionHeading .actions > button { flex: 1 1 auto; font-size: 11px; }

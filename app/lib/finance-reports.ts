@@ -1,6 +1,7 @@
 import type { FinanceReport, FinanceReportSection } from "./finance-export";
 import type { ClientLedgerAccount, ClientLedgerEntry, ClientLedgerInvoice, ClientLedgerPlan, LedgerClientStatus } from "./client-ledger-types";
 import type { TreasuryEntry, TreasuryState, TreasuryTransfer } from "./treasury";
+import { summarizeStatementEntries, summarizeTreasuryEntries } from "./finance-totals";
 
 const statusLabels: Record<LedgerClientStatus, string> = { active: "نشط", inactive: "غير نشط", hold: "موقوف مؤقتًا", prospect: "عميل محتمل", shoot: "تصوير" };
 const agencyName = (key: string) => key === "digital_empire" ? "The Digital Empire" : key === "fmg" ? "FMG Agency" : key || "—";
@@ -30,6 +31,7 @@ export function clientAccountsReport(accounts: ClientLedgerAccount[], input: Led
 }
 
 export function clientStatementReport(account: ClientLedgerAccount, entries: ClientLedgerEntry[], input: LedgerReportInput): FinanceReport {
+  const visibleTotals = summarizeStatementEntries(entries);
   return {
     title: `كشف حساب · ${account.name}`, subtitle: [input.periodLabel, input.currency, `${entries.length} حركة ظاهرة`, input.filterLabel].filter(Boolean).join(" · "),
     filename: `FMG-Client-${account.clientId}-${input.year}-${input.currency}`, currency: input.currency, landscape: true,
@@ -41,8 +43,9 @@ export function clientStatementReport(account: ClientLedgerAccount, entries: Cli
     rows: entries.map(entry => ({ date: entry.date || "غير مسجل", category: `${entry.isOpening ? "رصيد افتتاحي" : entry.category || "—"}\n${entry.sourceLabel}`, description: entry.description || "—", reference: [entry.reference, entry.paymentMethod].filter(Boolean).join(" / ") || "—", debit: entry.isOpening ? null : entry.debitCents / 100, credit: entry.isOpening ? null : entry.creditCents / 100, balance: entry.balanceCents / 100 })),
     summary: [
       { label: "رصيد بداية الفترة كاملة", value: account.openingCents / 100, type: "money" },
-      { label: "مدين الحركات الظاهرة", value: sum(entries.filter(entry => !entry.isOpening), entry => entry.debitCents), type: "money" },
-      { label: "دائن الحركات الظاهرة", value: sum(entries.filter(entry => !entry.isOpening), entry => entry.creditCents), type: "money" },
+      { label: "مدين الحركات الظاهرة", value: visibleTotals.debitCents / 100, type: "money" },
+      { label: "دائن الحركات الظاهرة", value: visibleTotals.creditCents / 100, type: "money" },
+      { label: "صافي الحركات الظاهرة", value: visibleTotals.netCents / 100, type: "money" },
       { label: "رصيد نهاية الفترة كاملة", value: account.balanceCents / 100, type: "money" },
     ],
     footer: "الرصيد الجاري ورصيد نهاية الفترة محسوبان من جميع الحركات، حتى مع الفلترة. إجماليات المدين والدائن هنا للحركات الظاهرة فقط، ولا تشمل صف الرصيد الافتتاحي.",
@@ -128,6 +131,7 @@ export function treasuryTransfersReport(state: TreasuryState, transfers: Treasur
 }
 
 export function treasuryReport(state: TreasuryState, entries: TreasuryEntry[], periodLabel: string, filterLabel: string): FinanceReport {
+  const visibleTotals = summarizeTreasuryEntries(entries);
   const includeTransfers = state.transfers !== undefined || state.balances?.some(balance => balance.transferInCents !== undefined || balance.transferOutCents !== undefined);
   const sections: FinanceReportSection[] = [];
   if (state.balances?.length) sections.push({
@@ -166,8 +170,9 @@ export function treasuryReport(state: TreasuryState, entries: TreasuryEntry[], p
     ],
     summary: [
       { label: "رصيد أول الشهر كاملًا", value: state.openingCents / 100, type: "money" },
-      { label: "إيرادات الحركات الظاهرة", value: sum(entries.filter(entry => entry.kind === "income"), entry => entry.amountCents), type: "money" },
-      { label: "مصروفات الحركات الظاهرة", value: sum(entries.filter(entry => entry.kind === "expense"), entry => entry.amountCents), type: "money" },
+      { label: "إيرادات الحركات الظاهرة", value: visibleTotals.incomeCents / 100, type: "money" },
+      { label: "مصروفات الحركات الظاهرة", value: visibleTotals.expenseCents / 100, type: "money" },
+      { label: "صافي الحركات الظاهرة", value: visibleTotals.netCents / 100, type: "money" },
       { label: "رصيد آخر الشهر كاملًا", value: state.closingCents / 100, type: "money" },
     ],
     sections: sections.length ? sections : undefined,

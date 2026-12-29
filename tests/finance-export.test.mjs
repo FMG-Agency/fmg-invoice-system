@@ -107,7 +107,7 @@ test('client account exports retain negative debit and credit columns and the re
  assert.equal(sheet.getCell('E9').value,-125.5);assert.equal(sheet.getCell('F9').value,0);assert.equal(sheet.getCell('G9').value,874.5);
  assert.equal(sheet.getCell('E10').value,0);assert.equal(sheet.getCell('F10').value,-50);assert.equal(sheet.getCell('G10').value,924.5);
  assert.equal(sheet.getCell('F10').type,ExcelJS.ValueType.Number);assert.match(sheet.getCell('F10').numFmt,/;\[Red\]\(#,##0\.00\);/);assert.match(sheet.getCell('B10').value,/تسوية/);
- assert.deepEqual(source.summary.map(row=>row.value),[1000,-125.5,-50,924.5]);
+ assert.deepEqual(source.summary.map(row=>row.value),[1000,-125.5,-50,-75.5,924.5]);
  const rendered=[],listener=['preProcessText',function(args){rendered.push(args.text);}];jsPDF.API.events.push(listener);
  try{assert.equal((await createFinancePdf(source,assets)).getNumberOfPages(),1);}finally{jsPDF.API.events.splice(jsPDF.API.events.indexOf(listener),1);}
  const texts=rendered.flat(Infinity).filter(value=>typeof value==='string');

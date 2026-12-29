@@ -164,6 +164,20 @@
 .transferAvailability>span>small { display:block; font-size:10px; }
 .transferTrashNotice { display:flex; align-items:flex-start; gap:10px; padding:14px 16px; border:1px solid var(--line); border-radius:11px; background:var(--surface-2); font-size:12px; line-height:1.9; }
 .transferTrashNotice>svg { flex:0 0 18px; margin-top:3px; color:var(--muted); }
+.scroll tfoot .filteredTotalRow td { background:color-mix(in srgb,var(--yellow) 13%,var(--surface)); border-top:2px solid color-mix(in srgb,var(--yellow) 45%,var(--line)); }
+.scroll tfoot .filteredTotalRow small { display:block; margin:4px 0 0; color:var(--muted); font-size:10px; font-weight:500; line-height:1.6; }
+.scroll tfoot .filteredTotalRow td>small:first-child { margin:0 0 5px; }
+.scroll tfoot .fullPeriodTotalRow td { background:var(--surface-2); font-size:11px; font-weight:600; }
+.filteredSummary { margin:18px 24px 24px; padding:18px 20px; border:1px solid color-mix(in srgb,var(--yellow) 30%,var(--line)); border-radius:13px; background:linear-gradient(115deg,color-mix(in srgb,var(--yellow) 6%,var(--surface)),var(--surface)); min-width:0; }
+.filteredSummaryHeading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; }
+.filteredSummaryHeading>strong { font-size:14px; line-height:1.6; }
+.filteredSummaryHeading>span { color:var(--muted); font-size:11px; }
+.filteredSummary dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); gap:14px; margin:17px 0 0; }
+.filteredSummary dl>div { display:grid; align-content:start; gap:7px; min-width:0; padding-inline-start:14px; border-inline-start:2px solid var(--line); }
+.filteredSummary dt { color:var(--muted); font-size:11px; }
+.filteredSummary dd { margin:0; font-size:clamp(18px,1.8vw,23px); line-height:1.4; font-weight:750; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.filteredSummary p { margin:15px 0 0; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); font-size:11px; line-height:1.8; }
+@media(max-width:600px) { .filteredSummary { margin:15px 18px 18px; padding:15px; } .filteredSummary dl { gap:12px; } .filteredSummaryHeading>strong { font-size:13px; } }
 @media(max-width:600px) { .ledgerTabs { padding:0 18px 13px; gap:5px; } .workspace .ledgerTabs button { flex:1 1 auto; font-size:11px; padding:8px; } .transferHistoryIntro { margin:0 18px 15px; padding:13px; } .transferFilters { padding:0 18px 14px; grid-template-columns:1fr; } .transferDirection { gap:8px; } .transferPreview { padding:13px; } .transferPreviewGrid { gap:9px; } .transferPreviewGrid>article { padding:11px; } .transferPreviewGrid article>strong { font-size:13px; } .transferForm textarea { font-size:16px; } .transferPreviewHeading { flex-wrap:wrap; } }
 @media(max-width:700px) { .methodHeading { align-items:flex-start; flex-direction:column; gap:12px; } .methodHeading>button { width:100%; } }
 @media(max-width:600px) { .methodSection { padding:17px; border-radius:14px; } .methodHeading h3 { font-size:20px; } .methodGrid { gap:10px; } .methodCard { padding:16px; } .methodClosing { margin:15px 0; } .methodClosing>strong { font-size:26px; } .methodBreakdown dd { font-size:13px; } .openingFields>label { padding:12px; gap:10px; grid-template-columns:minmax(0,1fr) minmax(115px,45%); } .openingFields label strong { font-size:13px; } .openingTotal { padding:14px; } .openingTotal strong { font-size:21px; } }
