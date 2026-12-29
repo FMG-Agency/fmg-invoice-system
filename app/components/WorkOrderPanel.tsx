@@ -560,7 +560,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [searchQuery, setSearchQuery] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [sortOrder, setSortOrder] = useState<"created_at" | "production_date">("created_at");
+  const [sortOrder, setSortOrder] = useState<"created_at" | "production_date">("production_date");
   const [expandedOrderIds, setExpandedOrderIds] = useState<number[]>([]);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [accountDraft, setAccountDraft] = useState<AccountDraft>(blankAccountDraft);
@@ -842,7 +842,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
           <label><span>TO</span><input type="date" value={dateTo} min={dateFrom || undefined} onChange={(event) => setDateTo(event.target.value)} aria-label="Work orders to date" /></label>
           {(dateFrom || dateTo) && <button type="button" onClick={() => { setDateFrom(""); setDateTo(""); }} aria-label="Clear date range"><X size={14} /></button>}
         </div>
-        <div className={styles.sortingControls}><label className={styles.orderSort}><ListFilter size={15} /><span>Sort by</span><select aria-label="Sort work orders by" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="created_at">Work order creation</option><option value="production_date">Production date</option></select></label><label className={styles.orderSort}><span>Order</span><select aria-label="Work order sort direction" value={sortDirection} onChange={(event) => setSortDirection(event.target.value as typeof sortDirection)}><option value="desc">Newest to oldest</option><option value="asc">Oldest to newest</option></select></label></div>
+        <div className={styles.sortingControls}><label className={styles.orderSort}><ListFilter size={15} /><span>Sort by</span><select aria-label="Sort work orders by" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="production_date">Production date</option><option value="created_at">Work order creation</option></select></label><label className={styles.orderSort}><span>Order</span><select aria-label="Work order sort direction" value={sortDirection} onChange={(event) => setSortDirection(event.target.value as typeof sortDirection)}><option value="desc">Newest to oldest</option><option value="asc">Oldest to newest</option></select></label></div>
         <span className={styles.resultCount} role="status" aria-live="polite">Total: <strong>{visibleOrders.length}</strong> {visibleOrders.length === 1 ? "order" : "orders"} shown</span>
       </div>
 
