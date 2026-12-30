@@ -5,7 +5,8 @@ export type LedgerSource = 'invoice' | 'transaction' | 'history' | 'inferred-pay
 export type ClientLedgerProfile = {
   clientId:number; name:string; agencyKey:string; status:LedgerClientStatus; activity:string;
   startDate:string; paymentSchedule:string; monthlyFeeCents:number; contractStatus:string;
-  relationshipStage:string; notes:string; profileVersion:number; imported:boolean;
+  relationshipStage:string; notes:string; profileVersion:number; directoryVersion?:number; imported:boolean;
+  clientType?: 'retainer' | 'project'; trialEnabled?: boolean; postTrialMonthlyFee?: number | null; baseMonthlyFeeCents?: number;
 };
 export type ClientLedgerAccount = ClientLedgerProfile & {
   openingCents:number; debitCents:number; creditCents:number; balanceCents:number;

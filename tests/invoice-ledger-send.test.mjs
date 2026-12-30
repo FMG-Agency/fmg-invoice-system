@@ -10,7 +10,7 @@ test('Send To explicitly posts one invoice debit, preserves receipts and blocks 
     b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'fixture'}));
     b.onResolve({filter:/document-notices$/},()=>({path:'notice',namespace:'fixture'}));
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
-    b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='auth'?"export async function getSession(){return globalThis.sendInvoiceSession} export async function requireAuth(){return globalThis.sendInvoiceSession?null:Response.json({}, {status:401})}":path==='notice'?"export async function notifyDocumentCreated(){}":"export async function put(){if(globalThis.invoiceBlobHook)await globalThis.invoiceBlobHook();return {url:'fixture'}} export async function del(){}"}));
+    b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='auth'?"export async function getSession(){return globalThis.sendInvoiceSession} export async function requireAuth(){return globalThis.sendInvoiceSession?null:Response.json({}, {status:401})}":path==='notice'?"export async function notifyDocumentCreated(){}":"export async function put(){if(globalThis.invoiceBlobHook)await globalThis.invoiceBlobHook();return {url:'fixture'}} export async function del(){} export async function get(){return null}"}));
   }}]});
   const app=await import('../work/invoice-ledger-send-test.mjs'),db=app.database;
   for(const file of (await readdir('drizzle')).filter(f=>f.endsWith('.sql')).sort())for(const sql of (await readFile('drizzle/'+file,'utf8')).split('--> statement-breakpoint').filter(s=>s.trim()))await db.prepare(sql).run();

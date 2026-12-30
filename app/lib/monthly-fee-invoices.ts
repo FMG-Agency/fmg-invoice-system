@@ -2,11 +2,13 @@ import { database } from './database';
 import { ensureClientLedger } from './client-ledger';
 import { ensureDocumentMetadata } from './document-metadata';
 import { parseClientPaymentDay } from './client-payment-schedule';
+import { clientTrialDates, inferClientType, retainerFeeForMonth } from './client-engagement';
+import { ensureClientEngagementDatabase } from './client-engagement-store';
 import type { ClientLedgerAccount } from './client-ledger-types';
 
 export const MONTHLY_FEES_START_DATE = '2026-12-24';
 type Row = Record<string, unknown>;
-type Candidate = { id: number; name: string; agency: string; status: string; schedule: string; fee: number; start: string; fingerprint: string };
+type Candidate = { id: number; name: string; agency: string; status: string; schedule: string; fee: number; start: string; clientType:string; postTrialMonthlyFee:number|null; trialEnabled:number; trialRevision:number; fingerprint: string; legacyFingerprint:string };
 type Cycle = { serviceMonth: string; dueDate: string };
 const englishMonths = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const arabicMonths = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
@@ -71,6 +73,7 @@ let ready: Promise<void>|null=null;
 export async function ensureMonthlyFeeInvoices() {
   ready ??= (async()=>{
     await ensureClientLedger();
+    await ensureClientEngagementDatabase();
     await ensureDocumentMetadata();
     await database.batch([
       database.prepare(`CREATE TABLE IF NOT EXISTS monthly_fee_schedules (
@@ -93,15 +96,28 @@ const candidateSql=`SELECT c.id,COALESCE(NULLIF(c.company_name,''),c.name) AS na
   COALESCE(p.agency_key,c.agency_key,'fmg') AS agency,COALESCE(p.status,c.lifecycle_status,'prospect') AS status,
   COALESCE(p.payment_schedule,c.payment_schedule,'') AS schedule,COALESCE(p.monthly_fee_cents,CAST(ROUND(c.monthly_fee*100) AS INTEGER),0) AS fee,
   COALESCE(p.start_date,c.start_date,'') AS start,
+  c.client_type AS clientType,c.post_trial_monthly_fee AS postTrialMonthlyFee,c.trial_enabled AS trialEnabled,c.trial_revision AS trialRevision,
   json_array(COALESCE(p.agency_key,c.agency_key,'fmg'),COALESCE(p.status,c.lifecycle_status,'prospect'),COALESCE(p.payment_schedule,c.payment_schedule,''),
-    COALESCE(p.monthly_fee_cents,CAST(ROUND(c.monthly_fee*100) AS INTEGER),0),COALESCE(p.start_date,c.start_date,'')) AS fingerprint
+    COALESCE(p.monthly_fee_cents,CAST(ROUND(c.monthly_fee*100) AS INTEGER),0),COALESCE(p.start_date,c.start_date,'')) AS legacyFingerprint,
+  json_array(COALESCE(p.agency_key,c.agency_key,'fmg'),COALESCE(p.status,c.lifecycle_status,'prospect'),COALESCE(p.payment_schedule,c.payment_schedule,''),
+    COALESCE(p.monthly_fee_cents,CAST(ROUND(c.monthly_fee*100) AS INTEGER),0),COALESCE(p.start_date,c.start_date,''),
+    c.client_type,c.post_trial_monthly_fee,c.trial_enabled,c.trial_revision,c.trial_enabled_at) AS fingerprint
   FROM clients c LEFT JOIN client_ledger_profiles p ON p.client_id=c.id`;
 const invoiceSnapshotSql=`SELECT id,created_at,date,project,items_json,generated_code FROM documents
   WHERE client_id=? AND category_id=? AND type='invoice' ORDER BY id`;
 function isEligible(client: Candidate) {
   if(client.start) { try { validateDate(client.start); } catch { return false; } }
-  return client.status==='active' && Number.isSafeInteger(client.fee) && client.fee>0 && client.fee<=100_000_000_000
+  const trial=Boolean(client.trialEnabled) && clientTrialDates(client.start)!==null;
+  const postFee=client.postTrialMonthlyFee===null ? 0 : Math.round(client.postTrialMonthlyFee*100);
+  return inferClientType(client.clientType,client.fee/100)==='retainer' && client.status==='active'
+    && Number.isSafeInteger(client.fee) && client.fee>=0 && client.fee<=100_000_000_000
+    && (!client.trialEnabled || (trial && client.postTrialMonthlyFee!==null && Number.isSafeInteger(postFee) && postFee>=0 && postFee<=100_000_000_000))
+    && (client.fee>0 || trial && postFee>0)
     && ['fmg','digital_empire'].includes(client.agency) && parseClientPaymentDay(client.schedule)!==null;
+}
+function cycleFeeCents(client:Candidate,serviceMonth:string) {
+  return Math.round(retainerFeeForMonth({clientType:inferClientType(client.clientType,client.fee/100),startDate:client.start,
+    monthlyFee:client.fee/100,postTrialMonthlyFee:client.postTrialMonthlyFee,trialEnabled:Boolean(client.trialEnabled)},serviceMonth)*100);
 }
 
 export async function runMonthlyFeeInvoices(asOf=cairoDate()) {
@@ -116,9 +132,12 @@ export async function runMonthlyFeeInvoices(asOf=cairoDate()) {
   await database.batch(clients.map(client=>{
     if(!isEligible(client)) return database.prepare('UPDATE monthly_fee_schedules SET active=0,updated_at=CURRENT_TIMESTAMP WHERE client_id=? AND active=1').bind(client.id);
     const start=client.start>asOf ? client.start : asOf;
+    // Upgrading an unchanged, unconfigured legacy schedule must not discard its
+    // enrolled catch-up period just because trial fields now join the snapshot.
+    const legacyEquivalent=client.trialEnabled ? '' : client.legacyFingerprint;
     return database.prepare(`INSERT INTO monthly_fee_schedules(client_id,start_date,fingerprint) VALUES(?,?,?)
-      ON CONFLICT(client_id) DO UPDATE SET start_date=CASE WHEN fingerprint<>excluded.fingerprint OR active=0 THEN excluded.start_date ELSE start_date END,
-      fingerprint=excluded.fingerprint,active=1,updated_at=CURRENT_TIMESTAMP`).bind(client.id,start,client.fingerprint);
+      ON CONFLICT(client_id) DO UPDATE SET start_date=CASE WHEN (fingerprint<>excluded.fingerprint AND fingerprint<>?) OR active=0 THEN excluded.start_date ELSE start_date END,
+      fingerprint=excluded.fingerprint,active=1,updated_at=CURRENT_TIMESTAMP`).bind(client.id,start,client.fingerprint,legacyEquivalent);
   }));
   const [scheduleRows,cycleRows]=await database.batch([
     database.prepare('SELECT client_id,start_date FROM monthly_fee_schedules'),
@@ -133,12 +152,14 @@ export async function runMonthlyFeeInvoices(asOf=cairoDate()) {
     const day=parseClientPaymentDay(client.schedule)!;
     for(const cycle of dueMonthlyFeeCycles(day,schedules.get(client.id)!,asOf)) {
       if(completed.has(`${client.id}:${cycle.serviceMonth}`)) continue;
+      const feeCents=cycleFeeCents(client,cycle.serviceMonth);
+      if(feeCents<=0) continue;
       try {
         const previous=(await database.prepare(invoiceSnapshotSql).bind(client.id,category.id).all()).results;
         const claimed=(await database.prepare('SELECT document_id FROM monthly_fee_invoice_cycles WHERE client_id=?').bind(client.id).all<{document_id:number|null}>()).results;
         const existing=previous.find(invoice=>!claimed.some(record=>record.document_id===invoice.id) && legacyMonthlyInvoiceMatches(invoice,cycle,day));
         const token=crypto.randomUUID();
-        const fee=client.fee/100;
+        const fee=feeCents/100;
         const label=`${englishMonths[Number(cycle.serviceMonth.slice(5,7))-1]} ${cycle.serviceMonth.slice(0,4)}`;
         const items=JSON.stringify([{id:crypto.randomUUID(),date:cycle.dueDate,description:`Monthly Fees - ${label}`,qty:1,unit:'Month',unitPrice:fee,kind:'custom',catalogId:null,includedServices:[],inputs:[],outputs:[],appliesTo:'',bundleTotal:null}]);
         const clientPart=client.name.trim().replace(/[^A-Za-z0-9\u0600-\u06FF]+/g,'-').replace(/^-|-$/g,'') || 'CLIENT';
@@ -180,20 +201,32 @@ export async function runMonthlyFeeInvoices(asOf=cairoDate()) {
 }
 
 export async function monthlyFeeSummary(accounts: ClientLedgerAccount[], asOf=cairoDate()) {
+  validateDate(asOf);
   await ensureMonthlyFeeInvoices();
-  const eligible=accounts.filter(account=>isEligible({id:account.clientId,name:account.name,agency:account.agencyKey,status:account.status,schedule:account.paymentSchedule,fee:account.monthlyFeeCents,start:account.startDate,fingerprint:''}));
+  // Read the same canonical terms used by the generator. The visible finance
+  // fee can be a current-month projection, not the trial's original base fee.
+  const visible=new Set(accounts.map(account=>account.clientId));
+  const eligible=(await database.prepare(candidateSql).all<Candidate>()).results.filter(client=>visible.has(client.id) && isEligible(client));
   const completed=(await database.prepare('SELECT client_id,service_month FROM monthly_fee_invoice_cycles').all()).results;
-  const dates=eligible.map(account=>{
-    const day=parseClientPaymentDay(account.paymentSchedule)!;
-    let cycle=nextMonthlyFeeCycle(day,account.startDate>asOf?account.startDate:asOf);
-    while(completed.some(row=>row.client_id===account.clientId && row.service_month===cycle.serviceMonth)) cycle=monthlyFeeCycle(monthOffset(cycle.serviceMonth,1),day);
-    return {account,cycle};
+  const dates=eligible.flatMap(client=>{
+    const day=parseClientPaymentDay(client.schedule)!;
+    let cycle=nextMonthlyFeeCycle(day,client.start>asOf?client.start:asOf);
+    while(true) {
+      if(completed.some(row=>row.client_id===client.id && row.service_month===cycle.serviceMonth)) {cycle=monthlyFeeCycle(monthOffset(cycle.serviceMonth,1),day);continue;}
+      const feeCents=cycleFeeCents(client,cycle.serviceMonth);
+      if(feeCents>0) return [{client,cycle,feeCents}];
+      const dates=clientTrialDates(client.start);
+      if(client.trialEnabled && dates && Number(client.postTrialMonthlyFee)>0 && cycle.serviceMonth<dates.feeEffectiveDate.slice(0,7)) {
+        cycle=monthlyFeeCycle(dates.feeEffectiveDate.slice(0,7),day);continue;
+      }
+      return [];
+    }
   });
   const nextDueDate=dates.map(item=>item.cycle.dueDate).sort()[0] || '';
   const next=dates.filter(item=>item.cycle.dueDate===nextDueDate);
   const recent=(await database.prepare(`SELECT x.client_id AS clientId,x.service_month AS serviceMonth,x.due_date AS dueDate,
     x.document_id AS documentId,x.document_code AS code,x.outcome,EXISTS(SELECT 1 FROM documents d WHERE d.id=x.document_id AND d.created_at=x.document_created_at AND d.generated_code=x.document_code) AS available
     FROM monthly_fee_invoice_cycles x ORDER BY x.due_date DESC,x.client_id LIMIT 30`).all()).results;
-  return {startDate:MONTHLY_FEES_START_DATE,eligibleClients:eligible.length,monthlyTotalCents:eligible.reduce((sum,account)=>sum+account.monthlyFeeCents,0),
-    nextDueDate,nextDueCount:next.length,nextDueTotalCents:next.reduce((sum,item)=>sum+item.account.monthlyFeeCents,0),recent};
+  return {startDate:MONTHLY_FEES_START_DATE,eligibleClients:eligible.length,monthlyTotalCents:eligible.reduce((sum,client)=>sum+cycleFeeCents(client,asOf.slice(0,7)),0),
+    nextDueDate,nextDueCount:next.length,nextDueTotalCents:next.reduce((sum,item)=>sum+item.feeCents,0),recent};
 }

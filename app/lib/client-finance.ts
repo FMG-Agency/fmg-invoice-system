@@ -4,6 +4,7 @@ import seedData from "../data/fmg-clients-2026.json";
 import type { Client, ClientFinanceState, ClientMonthlyRetainerStatus, CompanyKey } from "../types";
 import { ensureClientAccountsDatabase } from "./client-accounts";
 import { database } from "./database";
+import { ensureClientEngagementDatabase } from "./client-engagement-store";
 
 const clientColumnMigrations = [
   ["agency_key", "ALTER TABLE clients ADD COLUMN agency_key TEXT NOT NULL DEFAULT 'fmg'"],
@@ -55,6 +56,7 @@ export async function ensureClientFinanceDatabase() {
     }
   }
   await database.batch(financeSchema.map((statement) => database.prepare(statement)));
+  await ensureClientEngagementDatabase();
   await ensureClientAccountsDatabase();
 }
 

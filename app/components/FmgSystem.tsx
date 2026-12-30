@@ -79,6 +79,9 @@ import { TreasuryPanel } from "./TreasuryPanel";
 import { ClientLedgerPanel } from "./ClientLedgerPanel";
 import { AUTO_RELOAD_EVENT, saveReloadView, takeReloadView } from "../lib/auto-reload-resume";
 import { WorkOrderPanel } from "./WorkOrderPanel";
+import { clientTrialDates, inferClientType } from "../lib/client-engagement";
+import { parseClientPaymentDay } from "../lib/client-payment-schedule";
+import clientDirectoryStyles from "./ClientDirectory.module.css";
 
 type Mutation = (body: Record<string, unknown>) => Promise<AppState>;
 const companyNames: Record<CompanyKey, string> = { fmg: "FMG Agency", digital_empire: "The Digital Empire" };
@@ -131,7 +134,7 @@ function authFromPayload(payload: AuthPayload): AuthState {
 }
 
 const clientSchema = z.object({
-  name: z.string().trim().min(1, "Client name is required"),
+  name: z.string().trim().min(1, "Brand name is required"),
   companyName: z.string().trim(),
   ownerName: z.string().trim(),
   phone: z.string().trim(),
@@ -139,13 +142,24 @@ const clientSchema = z.object({
   address: z.string().trim(),
   notes: z.string().trim(),
   agencyKey: z.enum(["fmg", "digital_empire"]),
-  lifecycleStatus: z.enum(["active", "inactive", "shoot", "prospect"]),
+  lifecycleStatus: z.enum(["active", "inactive", "hold", "shoot", "prospect"]),
   activity: z.string().trim(),
   startDate: z.string(),
   paymentSchedule: z.string().trim(),
   monthlyFee: z.number().min(0),
   contractStatus: z.enum(["contract", "no_contract", "not_set"]),
   relationshipStage: z.enum(["new", "old", ""]),
+  clientType: z.enum(["retainer", "project"]),
+  postTrialMonthlyFee: z.number().finite().min(0).nullable(),
+  trialEnabled: z.boolean(),
+}).superRefine((values, context) => {
+  if (!values.ownerName) context.addIssue({ code: "custom", path: ["ownerName"], message: "Owner name is required" });
+  if (!values.phone) context.addIssue({ code: "custom", path: ["phone"], message: "Owner phone is required" });
+  if (values.clientType === "retainer" && values.trialEnabled) {
+    if (!clientTrialDates(values.startDate)) context.addIssue({ code: "custom", path: ["startDate"], message: "Choose a valid trial start date" });
+    if (parseClientPaymentDay(values.paymentSchedule) === null) context.addIssue({ code: "custom", path: ["paymentSchedule"], message: "Choose the monthly payment day" });
+    if (values.postTrialMonthlyFee === null) context.addIssue({ code: "custom", path: ["postTrialMonthlyFee"], message: "Enter the monthly fee after the trial" });
+  }
 });
 
 const categorySchema = z.object({
@@ -934,36 +948,91 @@ function Dashboard({ state, hrState, chooseView, canOpenView }: { state: AppStat
 
 function ClientsPanel({ clients, mutate, busy, showToast }: { clients: Client[]; mutate: Mutation; busy: boolean; showToast: (message: string) => void }) {
   const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"all" | "retainer" | "project">("all");
   const [editing, setEditing] = useState<Client | null>(null);
   const [open, setOpen] = useState(false);
-  const emptyClientInput: ClientInput = { name: "", companyName: "", ownerName: "", phone: "", email: "", address: "", notes: "", agencyKey: "fmg", lifecycleStatus: "prospect", activity: "", startDate: "", paymentSchedule: "", monthlyFee: 0, contractStatus: "not_set", relationshipStage: "" };
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [contractFile, setContractFile] = useState<File | null>(null);
+  const [removeContract, setRemoveContract] = useState(false);
+  const [contractError, setContractError] = useState("");
+  const emptyClientInput: ClientInput = { name: "", companyName: "", ownerName: "", phone: "", email: "", address: "", notes: "", agencyKey: "fmg", lifecycleStatus: "prospect", activity: "", startDate: "", paymentSchedule: "", monthlyFee: 0, contractStatus: "not_set", relationshipStage: "", clientType: "retainer", postTrialMonthlyFee: null, trialEnabled: true };
   const form = useForm<ClientInput>({ resolver: zodResolver(clientSchema), defaultValues: emptyClientInput });
-  const filtered = clients.filter((client) => [client.name, client.companyName, client.ownerName, client.phone, client.email, client.activity].some((value) => value.toLowerCase().includes(query.toLowerCase())));
+  const selectedType = form.watch("clientType");
+  const trialEnabled = form.watch("trialEnabled");
+  const startDate = form.watch("startDate");
+  const paymentSchedule = form.watch("paymentSchedule");
+  const postTrialFee = form.watch("postTrialMonthlyFee");
+  const trialDates = clientTrialDates(startDate);
+  const locked = busy || saving;
+  const typeOf = (client: Client) => inferClientType(client.clientType, client.monthlyFee);
+  const typeName = (type: "retainer" | "project") => type === "retainer" ? "Retainer Client" : "Project-Based Client";
+  const counts = { retainer: clients.filter(client => typeOf(client) === "retainer").length, project: clients.filter(client => typeOf(client) === "project").length };
+  const filtered = clients.filter(client => (typeFilter === "all" || typeOf(client) === typeFilter) && [client.name, client.companyName, client.ownerName, client.phone, client.email, client.activity].some(value => value.toLowerCase().includes(query.toLowerCase())));
   function openForm(client?: Client) {
-    setEditing(client ?? null); setOpen(true);
-    form.reset(client ? { name: client.name, companyName: client.companyName, ownerName: client.ownerName, phone: client.phone, email: client.email, address: client.address, notes: client.notes, agencyKey: client.agencyKey, lifecycleStatus: client.lifecycleStatus, activity: client.activity, startDate: client.startDate, paymentSchedule: client.paymentSchedule, monthlyFee: client.monthlyFee, contractStatus: client.contractStatus, relationshipStage: client.relationshipStage } : emptyClientInput);
+    setEditing(client ?? null); setOpen(true); setSaveError(""); setContractError(""); setContractFile(null); setRemoveContract(false);
+    form.reset(client ? { name: client.name, companyName: client.companyName, ownerName: client.ownerName, phone: client.phone, email: client.email, address: client.address, notes: client.notes, agencyKey: client.agencyKey, lifecycleStatus: client.lifecycleStatus, activity: client.activity, startDate: client.startDate, paymentSchedule: client.paymentSchedule, monthlyFee: client.monthlyFee, contractStatus: client.contractStatus, relationshipStage: client.relationshipStage, clientType: typeOf(client), postTrialMonthlyFee: client.postTrialMonthlyFee ?? null, trialEnabled: Boolean(client.trialEnabled) } : emptyClientInput);
   }
-  const submit = form.handleSubmit(async (data) => {
-    try { await mutate(editing ? { action: "updateClient", id: editing.id, data } : { action: "createClient", data }); setOpen(false); showToast(editing ? "Client updated." : "Client added to the directory."); } catch (error) { showToast(error instanceof Error ? error.message : "Could not save client"); }
+  function changeType(type: "retainer" | "project") {
+    form.setValue("clientType", type, { shouldDirty: true });
+    if (type === "project") form.setValue("trialEnabled", false, { shouldDirty: true });
+    else if (!editing) form.setValue("trialEnabled", true, { shouldDirty: true });
+    form.clearErrors();
+  }
+  function selectContract(file?: File) {
+    if (!file) return;
+    if (!["application/pdf", "image/jpeg", "image/png"].includes(file.type)) { setContractError("Choose a PDF, JPG or PNG contract."); return; }
+    if (file.size > 3 * 1024 * 1024) { setContractError("Contract must be 3 MB or smaller."); return; }
+    setContractError(""); setContractFile(file); setRemoveContract(false);
+  }
+  const submit = form.handleSubmit(async data => {
+    setSaving(true); setSaveError("");
+    try {
+      let contractUpload: { name: string; type: string; data: string } | undefined;
+      if (data.clientType === "retainer" && contractFile) {
+        const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result || "").split(",")[1] || ""); reader.onerror = () => reject(new Error("Could not read the contract. Please select it again.")); reader.readAsDataURL(contractFile); });
+        contractUpload = { name: contractFile.name, type: contractFile.type, data: base64 };
+      }
+      const payload = { ...data, ...(editing ? { expectedVersion: editing.directoryVersion ?? 0 } : {}), ...(contractUpload ? { contractUpload } : {}), ...(data.clientType === "retainer" && removeContract ? { removeContract: true } : {}) };
+      await mutate(editing ? { action: "updateClient", id: editing.id, data: payload } : { action: "createClient", data: payload });
+      setOpen(false); showToast(editing ? "Client updated." : "Client added to the directory.");
+    } catch (error) { const message = error instanceof Error ? error.message : "Could not save client"; setSaveError(message); showToast(message); }
+    finally { setSaving(false); }
   });
   async function remove(client: Client) {
-    if (!window.confirm(`Delete ${client.companyName || client.name}?`)) return;
+    if (!window.confirm("Delete " + client.name + "?")) return;
     try { await mutate({ action: "deleteClient", id: client.id }); showToast("Client deleted."); } catch (error) { showToast(error instanceof Error ? error.message : "Could not delete client"); }
   }
-  return <section className="panel data-panel">
-    <div className="toolbar"><div className="filter-search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search the client directory" /></div><button className="primary-button" onClick={() => openForm()}><Plus size={17} /> Add client</button></div>
-    {filtered.length ? <div className="table-scroll"><table className="data-table client-directory-table"><thead><tr><th>Client</th><th>Agency & status</th><th>Activity</th><th>Contact</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{filtered.map((client) => <tr key={client.id}>
-      <td><div className="client-cell"><span className="avatar-soft">{initials(client.companyName || client.name)}</span><span><strong>{client.companyName || client.name}</strong><small>{client.relationshipStage ? `${client.relationshipStage.toUpperCase()} RELATIONSHIP` : client.name}</small></span></div></td>
-      <td><div className="client-profile-tags"><span className="company-mini">{client.agencyKey === "digital_empire" ? "TDE" : "FMG"}</span><span className={`client-life client-life-${client.lifecycleStatus}`}>{client.lifecycleStatus}</span></div></td>
-      <td><strong className="table-main">{client.activity || "Not set"}</strong><small className="table-sub">{client.contractStatus === "contract" ? "Contract" : client.contractStatus === "no_contract" ? "No contract" : "Contract not set"}</small></td>
-      <td><strong className="table-main">{client.ownerName || "Not provided"}</strong><small className="table-sub">{client.phone || client.email || "No contact details"}</small></td>
-      <td><div className="row-actions"><button onClick={() => openForm(client)} aria-label="Edit client"><Pencil size={16} /></button><button className="danger" onClick={() => remove(client)} aria-label="Delete client"><Trash2 size={16} /></button></div></td>
-    </tr>)}</tbody></table></div> : <EmptyPanel icon={UsersRound} title={query ? "No matching clients" : "Build your client directory"} body={query ? "Try a different name, activity, or contact." : "Add a client once and their details will flow into every invoice and quotation."} action={!query ? <button className="small-primary" onClick={() => openForm()}><Plus size={15} /> Add first client</button> : undefined} />}
-    {open && <Modal title={editing ? "Edit client" : "Add a client"} description="Manage client identity, contacts, and relationship details." onClose={() => setOpen(false)}><form className="modal-form client-profile-form" onSubmit={submit}>
-      <div className="client-form-section"><span>Identity & contact</span><div className="form-grid"><Field label="Client name" error={form.formState.errors.name?.message}><input {...form.register("name")} placeholder="e.g. Glow" /></Field><Field label="Company name" hint="Optional"><input {...form.register("companyName")} placeholder="e.g. Glow Cosmetics" /></Field><Field label="Contact person" hint="Optional"><input {...form.register("ownerName")} placeholder="Full name" /></Field><Field label="Phone number" hint="Optional"><input {...form.register("phone")} placeholder="+20…" /></Field><Field label="Email" hint="Optional" error={form.formState.errors.email?.message}><input {...form.register("email")} placeholder="hello@company.com" /></Field><Field label="Address" hint="Optional"><input {...form.register("address")} placeholder="City, country" /></Field></div></div>
-      <div className="client-form-section"><span>Commercial profile</span><div className="form-grid"><Field label="Agency"><select {...form.register("agencyKey")}><option value="fmg">FMG Agency</option><option value="digital_empire">The Digital Empire</option></select></Field><Field label="Client status"><select {...form.register("lifecycleStatus")}><option value="active">Active</option><option value="inactive">Inactive</option><option value="shoot">One-off shoot</option><option value="prospect">Prospect</option></select></Field><Field label="Activity" hint="Optional"><input {...form.register("activity")} placeholder="Gold, fashion, systems…" /></Field><Field label="Start date" hint="Optional"><input type="date" {...form.register("startDate")} /></Field><Field label="Relationship stage"><select {...form.register("relationshipStage")}><option value="">Not set</option><option value="new">New</option><option value="old">Old</option></select></Field><Field label="Contract"><select {...form.register("contractStatus")}><option value="not_set">Not set</option><option value="contract">Contract</option><option value="no_contract">No contract</option></select></Field></div></div>
-      <div className="client-form-section"><span>Internal notes</span><div className="form-grid"><Field label="Notes" wide hint="Optional"><textarea {...form.register("notes")} rows={3} placeholder="Internal notes about this client" /></Field></div></div>
-      <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setOpen(false)}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : "Add client"}</button></div>
+  return <section className={cx("panel data-panel", clientDirectoryStyles.directory)}>
+    <div className={clientDirectoryStyles.directoryHeading}><div><span>CLIENT DIRECTORY</span><h2>Relationships, clearly organised.</h2><p>Monthly partnerships and individual projects, together in one place.</p></div><button className="primary-button" disabled={locked} onClick={() => openForm()}><Plus size={17} /> Add client</button></div>
+    <div className={clientDirectoryStyles.filters}><div className={clientDirectoryStyles.typeTabs} role="group" aria-label="Filter client type">{(["all", "retainer", "project"] as const).map(type => <button type="button" key={type} aria-pressed={typeFilter === type} className={typeFilter === type ? clientDirectoryStyles.selectedTab : ""} onClick={() => setTypeFilter(type)}>{type === "all" ? "All clients" : typeName(type)}<span>{type === "all" ? clients.length : counts[type]}</span></button>)}</div><div className="filter-search"><Search size={17} /><input aria-label="Search the client directory" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search brand, owner or phone" /></div></div>
+    {filtered.length ? <div className="table-scroll"><table className={cx("data-table", clientDirectoryStyles.table)}><thead><tr><th>Brand</th><th>Client type</th><th>Owner & contact</th><th>Monthly agreement</th><th>Contract</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{filtered.map(client => {
+      const type = typeOf(client), dates = client.trialEnabled ? clientTrialDates(client.startDate) : null;
+      return <tr key={client.id}>
+        <td><div className="client-cell"><span className="avatar-soft">{initials(client.name)}</span><span><strong><bdi>{client.name}</bdi></strong><small>{client.agencyKey === "digital_empire" ? "The Digital Empire" : "FMG Agency"}</small></span></div><span className={cx("client-life", "client-life-" + client.lifecycleStatus)}>{client.lifecycleStatus}</span></td>
+        <td><span className={cx(clientDirectoryStyles.typeBadge, type === "retainer" && clientDirectoryStyles.retainerBadge)}>{type === "retainer" ? <CalendarRange size={14} /> : <FolderKanban size={14} />}{typeName(type)}</span>{type === "retainer" && <small className="table-sub">{dates ? "Trial ends " + prettyDate(dates.trialEndDate) : "Trial details not confirmed"}</small>}</td>
+        <td><strong className="table-main"><bdi>{client.ownerName || "Not provided"}</bdi></strong><small className="table-sub"><bdi>{client.phone || "No phone added"}</bdi></small>{client.email && <small className="table-sub"><bdi>{client.email}</bdi></small>}</td>
+        <td>{type === "retainer" ? <div className={clientDirectoryStyles.agreement}><strong>{money(client.monthlyFee)}</strong><small><bdi>{client.paymentSchedule || "Payment day not set"}</bdi></small>{client.postTrialMonthlyFee != null && <span>After trial <b>{money(client.postTrialMonthlyFee)}</b></span>}{dates && <small>New fee from {prettyDate(dates.feeEffectiveDate)}</small>}</div> : <span className={clientDirectoryStyles.muted}>Per project</span>}</td>
+        <td>{client.contractAvailable ? <a className={clientDirectoryStyles.contractLink} href={"/api/clients/" + client.id + "/contract"} target="_blank" rel="noopener noreferrer"><FileText size={16} />View contract</a> : <span className={clientDirectoryStyles.muted}>{type === "retainer" ? "Not uploaded" : "—"}</span>}</td>
+        <td><div className="row-actions"><button disabled={locked} onClick={() => openForm(client)} aria-label={"Edit " + client.name}><Pencil size={16} /></button><button disabled={locked} className="danger" onClick={() => remove(client)} aria-label={"Delete " + client.name}><Trash2 size={16} /></button></div></td>
+      </tr>;
+    })}</tbody></table></div> : <EmptyPanel icon={UsersRound} title={query || typeFilter !== "all" ? "No matching clients" : "Build your client directory"} body={query || typeFilter !== "all" ? "Try another client type, brand name or owner." : "Create a monthly retainer or add a project-based client."} action={!query && typeFilter === "all" ? <button className="small-primary" disabled={locked} onClick={() => openForm()}><Plus size={15} /> Add first client</button> : undefined} />}
+    {open && <Modal title={editing ? "Edit client" : "Add a client"} description="Choose the relationship, then add the details that matter." onClose={() => { if (!locked) setOpen(false); }}><form className={cx("modal-form client-profile-form", clientDirectoryStyles.form)} onSubmit={submit}>
+      <fieldset disabled={locked} className={clientDirectoryStyles.fieldset}>
+        <div className={clientDirectoryStyles.typePicker} role="group" aria-label="Client type">{(["retainer", "project"] as const).map(type => <button type="button" key={type} aria-pressed={selectedType === type} className={selectedType === type ? clientDirectoryStyles.selectedType : ""} onClick={() => changeType(type)}><span className={clientDirectoryStyles.typeIcon}>{type === "retainer" ? <CalendarRange size={22} /> : <FolderKanban size={22} />}</span><span><strong>{typeName(type)}</strong><small>{type === "retainer" ? "Monthly fees · 3-month trial" : "Individual projects & shoots"}</small></span><CheckCircle2 size={17} className={clientDirectoryStyles.selectedIcon} /></button>)}</div>
+        {saveError && <p className={clientDirectoryStyles.error} role="alert">{saveError}</p>}
+        <div className="client-form-section"><span>01 · Brand & owner</span><div className="form-grid"><Field label="Brand name" error={form.formState.errors.name?.message}><input {...form.register("name")} autoComplete="organization" placeholder="e.g. Eleve" /></Field><Field label="Owner name" error={form.formState.errors.ownerName?.message}><input {...form.register("ownerName")} autoComplete="name" placeholder="Full name" /></Field><Field label="Owner phone" wide error={form.formState.errors.phone?.message}><input type="tel" dir="ltr" {...form.register("phone")} autoComplete="tel" placeholder="+20…" /></Field></div></div>
+        {selectedType === "retainer" && <>
+          <div className="client-form-section"><span>02 · Monthly agreement</span><div className="form-grid"><Field label="Start date" hint="3-month trial" error={form.formState.errors.startDate?.message}><input type="date" {...form.register("startDate")} /></Field><Field label="Monthly payment day" error={form.formState.errors.paymentSchedule?.message}><select {...form.register("paymentSchedule")}><option value="">Choose a day</option>{paymentSchedule && !Array.from({ length: 31 }, (_, index) => String(index + 1)).includes(paymentSchedule) && <option value={paymentSchedule}>{paymentSchedule}</option>}{Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>Day {index + 1} of every month</option>)}</select></Field><Field label="Monthly fee during trial · EGP" error={form.formState.errors.monthlyFee?.message}><input type="number" min="0" step="0.01" {...form.register("monthlyFee", { valueAsNumber: true })} /></Field><Field label="Monthly fee after trial · EGP" error={form.formState.errors.postTrialMonthlyFee?.message}><input type="number" min="0" step="0.01" {...form.register("postTrialMonthlyFee", { setValueAs: value => value === "" || value == null ? null : Number(value) })} placeholder="Enter the ongoing monthly fee" /></Field></div>
+            {parseClientPaymentDay(paymentSchedule) === 25 && <p className={clientDirectoryStyles.hint}>Day 25 is paid in advance for the following month.</p>}
+            <label className={cx(clientDirectoryStyles.trialToggle, !editing && clientDirectoryStyles.automaticTrial)}>{editing ? <input type="checkbox" {...form.register("trialEnabled")} /> : <CheckCircle2 size={18} />}<span><strong>{!editing ? "3-month trial tracking is enabled" : !editing.trialEnabled ? "Confirm trial details & enable reminders" : "Track the 3-month trial & send reminders"}</strong><small>{editing && !editing.trialEnabled ? "Review the start date and both fees before enabling this for an existing client." : "FMG and the client's account are notified when the trial ends."}</small></span></label>
+            {trialEnabled && trialDates && <div className={clientDirectoryStyles.timeline}><div><small>Trial ends</small><strong>{prettyDate(trialDates.trialEndDate)}</strong></div><span><ArrowLeft size={15} /></span><div><small>New monthly fee starts</small><strong>{prettyDate(trialDates.feeEffectiveDate)}</strong>{postTrialFee != null && <b>{money(postTrialFee)}</b>}</div><p>The new fee starts in the month after the trial ends.</p></div>}
+          </div>
+          <div className="client-form-section"><span>03 · Client contract</span><div className={clientDirectoryStyles.contractBox}><div className={clientDirectoryStyles.contractIcon}><FileText size={23} /></div><div className={clientDirectoryStyles.contractCopy}><strong>{contractFile ? contractFile.name : editing?.contractAvailable && !removeContract ? editing.contractName || "Saved contract" : removeContract ? "Contract will be removed" : "Attach the client contract"}</strong><small>{contractFile ? (contractFile.size / 1024 / 1024).toFixed(2) + " MB · ready to save" : "PDF, JPG or PNG · up to 3 MB"}</small><div className={clientDirectoryStyles.contractActions}><label className={clientDirectoryStyles.uploadButton}><Plus size={14} />{contractFile || (editing?.contractAvailable && !removeContract) ? "Replace file" : "Choose file"}<input type="file" accept="application/pdf,image/jpeg,image/png" aria-label="Upload client contract" onChange={event => { selectContract(event.target.files?.[0]); event.target.value = ""; }} /></label>{editing?.contractAvailable && !removeContract && <a href={"/api/clients/" + editing.id + "/contract"} target="_blank" rel="noopener noreferrer"><Eye size={14} />View saved</a>}{contractFile && <button type="button" onClick={() => setContractFile(null)}><X size={14} />Clear selection</button>}{editing?.contractAvailable && !contractFile && <button type="button" onClick={() => setRemoveContract(value => !value)}><Trash2 size={14} />{removeContract ? "Undo removal" : "Remove contract"}</button>}</div></div></div>{contractError && <p className={clientDirectoryStyles.error} role="alert">{contractError}</p>}</div>
+        </>}
+        <details className={clientDirectoryStyles.additional}><summary><Settings2 size={15} /><span>Additional details</span><small>Agency, status & saved contact information</small><ChevronDown size={15} /></summary><div className="form-grid"><Field label="Agency"><select {...form.register("agencyKey")}><option value="fmg">FMG Agency</option><option value="digital_empire">The Digital Empire</option></select></Field><Field label="Client status"><select {...form.register("lifecycleStatus")}><option value="active">Active</option><option value="inactive">Inactive</option><option value="hold">On hold</option><option value="shoot">One-off shoot</option><option value="prospect">Prospect</option></select></Field><Field label="Company name" hint="Optional"><input {...form.register("companyName")} /></Field><Field label="Activity" hint="Optional"><input {...form.register("activity")} placeholder="Gold, fashion, systems…" /></Field><Field label="Email" hint="Optional" error={form.formState.errors.email?.message}><input {...form.register("email")} autoComplete="email" /></Field><Field label="Address" hint="Optional"><input {...form.register("address")} autoComplete="street-address" /></Field><Field label="Relationship stage"><select {...form.register("relationshipStage")}><option value="">Not set</option><option value="new">New</option><option value="old">Old</option></select></Field><Field label="Contract status"><select {...form.register("contractStatus")}><option value="not_set">Not set</option><option value="contract">Contract</option><option value="no_contract">No contract</option></select></Field><Field label="Internal notes" wide hint="Optional"><textarea {...form.register("notes")} rows={3} placeholder="Internal notes about this client" /></Field></div></details>
+      </fieldset>
+      <div className="modal-actions"><button type="button" className="secondary-button" disabled={locked} onClick={() => setOpen(false)}>Cancel</button><button className="primary-button" disabled={locked}>{locked ? "Saving…" : editing ? "Save changes" : "Add client"}</button></div>
     </form></Modal>}
   </section>;
 }

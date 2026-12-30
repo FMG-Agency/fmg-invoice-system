@@ -17,7 +17,7 @@ type PlanDraft = {
 
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const companyLabels = { fmg: "FMG", digital_empire: "TDE" } as const;
-const statusLabels: Record<Client["lifecycleStatus"], string> = { active: "Active", inactive: "Inactive", shoot: "Shoot", prospect: "Prospect" };
+const statusLabels: Record<Client["lifecycleStatus"], string> = { active: "Active", inactive: "Inactive", hold: "On hold", shoot: "Shoot", prospect: "Prospect" };
 
 function money(value: number) {
   return new Intl.NumberFormat("en-EG", { style: "currency", currency: "EGP", maximumFractionDigits: 0 }).format(value);

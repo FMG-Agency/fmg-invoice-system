@@ -20,7 +20,8 @@ before(async()=>{
   await build({stdin:{contents:"export {GET as monthlyRoute} from './app/api/cron/monthly-fees/route';export {GET as taskRoute} from './app/api/cron/task-reminders/route';",resolveDir:process.cwd()},outfile:'work/monthly-fee-scheduler-routes-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-cron-workers',setup(builder){
     builder.onResolve({filter:/monthly-fee-scheduler$/},()=>({path:'monthly',namespace:'route-fixture'}));
     builder.onResolve({filter:/task-reminders$/},()=>({path:'tasks',namespace:'route-fixture'}));
-    builder.onLoad({filter:/.*/,namespace:'route-fixture'},({path})=>({contents:path==='monthly'?"export async function runScheduledMonthlyFees(){const f=globalThis.monthlySchedulerRoutes;f.monthlyCalls++;return f.monthly();}":"export async function runTaskReminders(){const f=globalThis.monthlySchedulerRoutes;f.taskCalls++;return f.tasks();}"}));
+    builder.onResolve({filter:/client-trial-notices$/},()=>({path:'trials',namespace:'route-fixture'}));
+    builder.onLoad({filter:/.*/,namespace:'route-fixture'},({path})=>({contents:path==='monthly'?"export async function runScheduledMonthlyFees(){const f=globalThis.monthlySchedulerRoutes;f.monthlyCalls++;return f.monthly();}":path==='tasks'?"export async function runTaskReminders(){const f=globalThis.monthlySchedulerRoutes;f.taskCalls++;return f.tasks();}":"export async function runClientTrialNotices(){return {created:0,pushed:0,pending:0,errors:0,pushErrors:0,skipped:0,exhausted:0}}"}));
   }}]});
 });
 

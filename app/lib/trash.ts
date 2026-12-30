@@ -198,7 +198,7 @@ export async function restoreTrash(id:number,actor?:Pick<AuthSession,'userId'|'d
   statements.push(database.prepare("DELETE FROM trash_finance_restore_guard"));
   try{await database.batch(statements);}catch(error){if(/trash_finance_restore_changed/.test(String(error)))throw new Error('Cannot restore: the linked invoice or its payments changed. Check the client, currency, and settled amount first. Existing data has not been changed.');if(/constraint|unique|foreign key/i.test(String(error))) throw new Error('Cannot restore: the original number is already used, or a linked record is missing. Restore the linked record first. Existing data has not been changed.');throw error;}
 }
-const blobColumns:[string,string][]=[['documents','pdf_key'],['employee_requests','attachment_key'],['production_crew_members','photo_key'],['production_locations','photo_key'],['clients','portal_logo_key']];
+const blobColumns:[string,string][]=[['documents','pdf_key'],['employee_requests','attachment_key'],['production_crew_members','photo_key'],['production_locations','photo_key'],['clients','portal_logo_key'],['clients','contract_key']];
 export async function purgeExpiredTrash(){
   await importExistingTrash();
   const expired=(await database.prepare("SELECT id,source_table,source_id,snapshot_json FROM trash_items WHERE expires_at<=datetime('now') LIMIT 200").all<Row>()).results;

@@ -1,3 +1,5 @@
+import { clientTrialDates, inferClientType, retainerFeeForMonth } from "./client-engagement";
+import { parseClientPaymentDay } from "./client-payment-schedule";
 import { z } from 'zod';
 import { database, type DatabaseStatement } from './database';
 import { ensureClientFinanceDatabase } from './client-finance';
@@ -25,7 +27,7 @@ const descriptions = {
 export const clientLedgerQuery = z.object({ year, month: z.number().int().min(1).max(12).nullable(), currency, clientId: id.nullable() });
 export type ClientLedgerQuery = z.infer<typeof clientLedgerQuery>;
 export const clientLedgerAction = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('saveProfile'), clientId: id, version: z.number().int().nonnegative(), agencyKey: z.string().trim().min(1).max(80), status, activity: z.string().trim().max(300), startDate: z.union([date, z.literal('')]), paymentSchedule: z.string().trim().max(300), monthlyFeeCents: money.refine(v => v >= 0), contractStatus: z.string().trim().max(200), relationshipStage: z.string().trim().max(300), notes: z.string().trim().max(5000) }),
+  z.object({ action: z.literal('saveProfile'), clientId: id, version: z.number().int().nonnegative(), expectedDirectoryVersion: z.number().int().nonnegative().optional(), agencyKey: z.string().trim().min(1).max(80), status, activity: z.string().trim().max(300), startDate: z.union([date, z.literal('')]), paymentSchedule: z.string().trim().max(300), monthlyFeeCents: money.refine(v => v >= 0), contractStatus: z.string().trim().max(200), relationshipStage: z.string().trim().max(300), notes: z.string().trim().max(5000) }),
   z.object({ action: z.literal('saveTransaction'), id: id.optional(), version: version.optional(), requestId: z.string().uuid(), clientId: id, documentId: id.nullable(), type: z.enum(['charge', 'payment', 'credit', 'refund']), amountCents: nonzeroMoney, currency, date, ...descriptions }),
   z.object({ action: z.literal('saveHistory'), id, version, clientId: id, date: z.union([date, z.literal('')]), ...descriptions, debitCents: money, creditCents: money, isOpening: z.boolean() }),
   z.object({ action: z.literal('deleteEntry'), id, source: z.enum(['history', 'transaction']), version }),
@@ -109,6 +111,7 @@ function period(entry: ClientLedgerEntry, query: ClientLedgerQuery): 'before' | 
 
 export async function getClientLedgerState(input: ClientLedgerQuery, options: {clientOnly?: boolean} = {}): Promise<ClientLedgerState> {
   const query = clientLedgerQuery.parse(input);
+  const feeMonth = new Intl.DateTimeFormat("en-CA", {timeZone:"Africa/Cairo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()).slice(0,7);
   if (options.clientOnly && query.clientId === null) throw new ClientLedgerError('Choose a client account.');
   const scoped = options.clientOnly === true;
   const scopeArgs = scoped ? [query.clientId] : [];
@@ -119,6 +122,7 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
   const results = await database.batch([
     database.prepare(`SELECT c.id,COALESCE(NULLIF(c.company_name,''),c.name) AS name,c.agency_key AS client_agency,c.lifecycle_status AS client_status,
       c.activity AS client_activity,c.start_date AS client_start,c.payment_schedule AS client_schedule,c.monthly_fee AS client_fee,c.contract_status AS client_contract,c.relationship_stage AS client_stage,
+      c.client_type,c.trial_enabled,c.post_trial_monthly_fee,c.directory_version,
       p.* FROM clients c LEFT JOIN client_ledger_profiles p ON p.client_id=c.id ${scoped ? 'WHERE c.id=?' : ''} ORDER BY name COLLATE NOCASE`).bind(...scopeArgs),
     database.prepare(`SELECT * FROM client_ledger_history ${scoped ? 'WHERE client_id=?' : ''}`).bind(...scopeArgs),
     database.prepare(`SELECT t.*,${transactionVersion('t')} AS ledger_version,COALESCE(u.display_name,u.username,'') AS author FROM client_financial_transactions t LEFT JOIN auth_users u ON u.id=t.created_by ${scoped ? 'WHERE t.client_id=?' : ''}`).bind(...scopeArgs),
@@ -179,7 +183,12 @@ export async function getClientLedgerState(input: ClientLedgerQuery, options: {c
     // Plans and profile fees are explicitly EGP, independent of the statement currency.
     const clientPlans = plans.filter(plan => plan.clientId === clientId && plan.status !== 'paused');
     const rawStatus = s(row.status ?? row.client_status);
-    accounts.push({clientId, name: s(row.name), agencyKey: s(row.agency_key ?? row.client_agency) || 'fmg', status: (['active', 'inactive', 'hold', 'prospect', 'shoot'].includes(rawStatus) ? rawStatus : 'prospect') as LedgerClientStatus, activity: s(row.activity ?? row.client_activity), startDate: s(row.start_date ?? row.client_start), paymentSchedule: s(row.payment_schedule ?? row.client_schedule), monthlyFeeCents: row.monthly_fee_cents == null ? toCents(row.client_fee) : n(row.monthly_fee_cents), contractStatus: s(row.contract_status ?? row.client_contract), relationshipStage: s(row.relationship_stage ?? row.client_stage), notes: s(row.notes), profileVersion: n(row.version), imported: Boolean(row.imported), openingCents: opening, debitCents: debit, creditCents: credit, balanceCents: opening + debit - credit, annualPlanCents: clientPlans.reduce((sum, p) => sum + p.amountCents, 0), selectedPlanCents: clientPlans.filter(p => !query.month || p.month === query.month).reduce((sum, p) => sum + p.amountCents, 0), undatedCount: clientEntries.filter(e => !e.date && e.year === query.year).length, entryCount: current.length});
+    const baseMonthlyFeeCents = row.monthly_fee_cents == null ? toCents(row.client_fee) : n(row.monthly_fee_cents);
+    const clientType = inferClientType(row.client_type,baseMonthlyFeeCents/100);
+    const trialEnabled = n(row.trial_enabled) === 1;
+    const postTrialMonthlyFee = row.post_trial_monthly_fee == null ? null : n(row.post_trial_monthly_fee);
+    const currentFee = retainerFeeForMonth({clientType,startDate:s(row.start_date ?? row.client_start),monthlyFee:baseMonthlyFeeCents/100,trialEnabled,postTrialMonthlyFee},feeMonth);
+    accounts.push({clientId, name: s(row.name), agencyKey: s(row.agency_key ?? row.client_agency) || 'fmg', status: (['active', 'inactive', 'hold', 'prospect', 'shoot'].includes(rawStatus) ? rawStatus : 'prospect') as LedgerClientStatus, activity: s(row.activity ?? row.client_activity), startDate: s(row.start_date ?? row.client_start), paymentSchedule: s(row.payment_schedule ?? row.client_schedule), monthlyFeeCents: clientType === "project" ? 0 : Math.round(currentFee*100), baseMonthlyFeeCents, clientType, trialEnabled, postTrialMonthlyFee, contractStatus: s(row.contract_status ?? row.client_contract), relationshipStage: s(row.relationship_stage ?? row.client_stage), notes: s(row.notes), profileVersion: n(row.version), directoryVersion:n(row.directory_version), imported: Boolean(row.imported), openingCents: opening, debitCents: debit, creditCents: credit, balanceCents: opening + debit - credit, annualPlanCents: clientPlans.reduce((sum, p) => sum + p.amountCents, 0), selectedPlanCents: clientPlans.filter(p => !query.month || p.month === query.month).reduce((sum, p) => sum + p.amountCents, 0), undatedCount: clientEntries.filter(e => !e.date && e.year === query.year).length, entryCount: current.length});
     if (clientId === query.clientId) selectedEntries = withBalance;
   }
   if (query.clientId !== null && !accounts.some(account => account.clientId === query.clientId)) throw new ClientLedgerError('Client not found.', 404);
@@ -260,7 +269,14 @@ export async function mutateClientLedger(input: ClientLedgerAction, session: Pic
     return;
   }
   if (p.action === 'saveProfile') {
+    const client = await database.prepare('SELECT * FROM clients WHERE id=?').bind(p.clientId).first<Row>();
+    if (!client) throw new ClientLedgerError('Client not found.',404);
+    if (p.expectedDirectoryVersion !== undefined && p.expectedDirectoryVersion !== n(client.directory_version)) throw new ClientLedgerError('This client changed. Refresh before saving.',409);
+    if (n(client.trial_enabled)===1 && (!clientTrialDates(p.startDate) || parseClientPaymentDay(p.paymentSchedule)===null)) throw new ClientLedgerError('A reviewed retainer needs a valid start date and monthly payment day.');
+    const termsChanged = s(client.start_date)!==p.startDate || toCents(client.monthly_fee)!==p.monthlyFeeCents;
     await runGuarded([
+      guard('EXISTS(SELECT 1 FROM clients WHERE id=? AND directory_version=?)',p.clientId,n(client.directory_version)),
+      database.prepare('UPDATE clients SET start_date=?,payment_schedule=?,monthly_fee=?,trial_revision=trial_revision+?,trial_enabled_at=CASE WHEN trial_enabled=1 AND ?=1 THEN ? ELSE trial_enabled_at END,directory_version=directory_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(p.startDate,p.paymentSchedule,p.monthlyFeeCents/100,termsChanged?1:0,termsChanged?1:0,new Date().toISOString(),p.clientId),
       guard('COALESCE((SELECT version FROM client_ledger_profiles WHERE client_id=?),0)=?', p.clientId, p.version),
       database.prepare(`INSERT INTO client_ledger_profiles(client_id,agency_key,status,activity,start_date,payment_schedule,monthly_fee_cents,contract_status,relationship_stage,notes,version)
         VALUES(?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(client_id) DO UPDATE SET agency_key=excluded.agency_key,status=excluded.status,activity=excluded.activity,start_date=excluded.start_date,payment_schedule=excluded.payment_schedule,monthly_fee_cents=excluded.monthly_fee_cents,contract_status=excluded.contract_status,relationship_stage=excluded.relationship_stage,notes=excluded.notes,version=client_ledger_profiles.version+1,updated_at=CURRENT_TIMESTAMP`).bind(p.clientId,p.agencyKey,p.status,p.activity,p.startDate,p.paymentSchedule,p.monthlyFeeCents,p.contractStatus,p.relationshipStage,p.notes),

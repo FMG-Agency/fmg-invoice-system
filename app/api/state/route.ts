@@ -1,3 +1,5 @@
+import { clientDirectoryPayload as clientPayload, ClientDirectoryError, saveDirectoryClient } from "../../lib/client-directory";
+import { mapClientEngagement } from "../../lib/client-engagement-store";
 import { convertQuotationToInvoice } from "../../lib/quotation-conversion";
 import { notifyDocumentCreated } from "../../lib/document-notices";
 import { hasOwnQuotationAccess } from "../../lib/permissions";
@@ -16,23 +18,6 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const optionalText = z.string().trim().max(5000).default("");
-const clientPayload = z.object({
-  name: z.string().trim().min(1).max(160),
-  companyName: optionalText,
-  ownerName: z.string().trim().max(160).default(""),
-  phone: z.string().trim().max(80).default(""),
-  email: z.union([z.string().trim().email(), z.literal("")]).default(""),
-  address: optionalText,
-  notes: optionalText,
-  agencyKey: z.enum(["fmg", "digital_empire"]).default("fmg"),
-  lifecycleStatus: z.enum(["active", "inactive", "shoot", "prospect"]).default("prospect"),
-  activity: z.string().trim().max(160).default(""),
-  startDate: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal("")]).default(""),
-  paymentSchedule: z.string().trim().max(160).default(""),
-  monthlyFee: z.number().finite().min(0).default(0),
-  contractStatus: z.enum(["contract", "no_contract", "not_set"]).default("not_set"),
-  relationshipStage: z.enum(["new", "old", ""]).default(""),
-});
 
 const categoryPayload = z.object({
   name: z.string().trim().min(1).max(120),
@@ -293,6 +278,7 @@ async function ensureDatabase() {
 }
 
 function responseError(error: unknown) {
+  if (error instanceof ClientDirectoryError) return Response.json({error:error.message},{status:error.status});
   if (error instanceof ClientLedgerError) return Response.json({error:error.message},{status:error.status});
   if (/client_ledger_changed/.test(String(error))) return Response.json({error:"The invoice or its payments changed. Refresh and try again."},{status:409});
   const message = error instanceof z.ZodError
@@ -311,11 +297,13 @@ function numberValue(value: unknown) {
 
 async function getState() {
   const [clientsResult, categoriesResult, documentsResult, catalogResult, settingsResult] = await Promise.all([
-    database.prepare(`SELECT id, name, company_name AS companyName, owner_name AS ownerName, phone, email, address, notes,
-      agency_key AS agencyKey, lifecycle_status AS lifecycleStatus, activity, start_date AS startDate,
-      payment_schedule AS paymentSchedule, monthly_fee AS monthlyFee, contract_status AS contractStatus,
-      relationship_stage AS relationshipStage, created_at AS createdAt, updated_at AS updatedAt
-      FROM clients ORDER BY company_name COLLATE NOCASE, name COLLATE NOCASE`).all(),
+    database.prepare(`SELECT c.id, c.name, c.company_name AS companyName, c.owner_name AS ownerName, c.phone, c.email, c.address, c.notes,
+      COALESCE(p.agency_key,c.agency_key) AS agencyKey, COALESCE(p.status,c.lifecycle_status) AS lifecycleStatus, c.activity, COALESCE(p.start_date,c.start_date) AS startDate,
+      COALESCE(p.payment_schedule,c.payment_schedule) AS paymentSchedule, COALESCE(p.monthly_fee_cents / 100.0,c.monthly_fee) AS monthlyFee, c.contract_status AS contractStatus,
+      c.relationship_stage AS relationshipStage, c.created_at AS createdAt, c.updated_at AS updatedAt,
+      c.client_type AS clientType,c.post_trial_monthly_fee AS postTrialMonthlyFee,c.trial_enabled AS trialEnabled,c.trial_revision AS trialRevision,c.directory_version AS directoryVersion,
+      c.contract_name AS contractName,CASE WHEN c.contract_key<>'' THEN 1 ELSE 0 END AS contractAvailable,c.contract_updated_at AS contractUpdatedAt
+      FROM clients c LEFT JOIN client_ledger_profiles p ON p.client_id=c.id ORDER BY c.company_name COLLATE NOCASE, c.name COLLATE NOCASE`).all(),
     database.prepare("SELECT id, name, prefix, footer_text_1 AS footerText1, footer_text_2 AS footerText2, counter, COALESCE((SELECT counter FROM quotation_counters WHERE category_id=categories.id),0) AS quotationCounter, created_at AS createdAt, updated_at AS updatedAt FROM categories ORDER BY id").all(),
     database.prepare(`SELECT d.id, d.type, d.company_key AS companyKey, d.generated_code AS generatedCode, d.client_id AS clientId,
       d.category_id AS categoryId, d.date, d.valid_until AS validUntil, d.prepared_by AS preparedBy,
@@ -360,7 +348,7 @@ async function getState() {
   });
 
   return {
-    clients: clientsResult.results,
+    clients: clientsResult.results.map(client => ({...client,...mapClientEngagement(client)})),
     categories: categoriesResult.results,
     documents,
     deletedDocuments: (await database.prepare("SELECT snapshot_json, deleted_at FROM deleted_document_history WHERE datetime(deleted_at,'+7 days')>datetime('now') ORDER BY id DESC").all<{snapshot_json:string;deleted_at:string}>()).results.map(row=>({...JSON.parse(row.snapshot_json),deletedAt:row.deleted_at,status:"Deleted"} as DocumentRecord)),
@@ -415,6 +403,7 @@ function filterState(state: WorkspaceState, session: AuthSession): WorkspaceStat
       ? state.clients.map((client) => ({
         ...client, name: "", companyName: "", ownerName: "", phone: "", email: "", address: "", notes: "",
         activity: "", startDate: "", paymentSchedule: "", monthlyFee: 0, contractStatus: "not_set", relationshipStage: "",
+        clientType: "project" as const, postTrialMonthlyFee: null, trialEnabled: false, contractName: "", contractAvailable: false, contractUpdatedAt: "",
       }))
       : [];
   return {
@@ -521,24 +510,7 @@ export async function POST(request: Request) {
     }
 
     if (payload.action === "createClient" || payload.action === "updateClient") {
-      const values = payload.data;
-      if (payload.action === "createClient") {
-        await database.prepare(`INSERT INTO clients
-          (name, company_name, owner_name, phone, email, address, notes, agency_key, lifecycle_status, activity,
-           start_date, payment_schedule, monthly_fee, contract_status, relationship_stage)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
-          values.name, values.companyName, values.ownerName, values.phone, values.email, values.address, values.notes,
-          values.agencyKey, values.lifecycleStatus, values.activity, values.startDate, values.paymentSchedule,
-          values.monthlyFee, values.contractStatus, values.relationshipStage,
-        ).run();
-      } else {
-        await database.prepare(`UPDATE clients SET name = ?, company_name = ?, owner_name = ?, phone = ?, email = ?, address = ?, notes = ?,
-          agency_key = ?, lifecycle_status = ?, activity = ?, start_date = ?, payment_schedule = ?, monthly_fee = ?,
-          contract_status = ?, relationship_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-          .bind(values.name, values.companyName, values.ownerName, values.phone, values.email, values.address, values.notes,
-            values.agencyKey, values.lifecycleStatus, values.activity, values.startDate, values.paymentSchedule,
-            values.monthlyFee, values.contractStatus, values.relationshipStage, payload.id).run();
-      }
+      await saveDirectoryClient(payload.data, payload.action === "updateClient" ? payload.id : undefined);
     }
 
     if (payload.action === "deleteClient") {

@@ -11,8 +11,8 @@ test('client ledger preserves signed imported history, isolates periods/currenci
   const app = await import('../work/client-ledger-test.mjs');
   const db = app.database;
   await db.batch([
-    db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT)'),
-    db.prepare("INSERT INTO clients VALUES(1,'First','First Brand'),(2,'Second','Second Brand'),(3,'Third','Third Brand')"),
+    db.prepare('CREATE TABLE clients(id INTEGER PRIMARY KEY,name TEXT,company_name TEXT,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)'),
+    db.prepare("INSERT INTO clients(id,name,company_name) VALUES(1,'First','First Brand'),(2,'Second','Second Brand'),(3,'Third','Third Brand')"),
     db.prepare('CREATE TABLE auth_users(id INTEGER PRIMARY KEY,username TEXT,display_name TEXT)'),
     db.prepare("INSERT INTO auth_users VALUES(1,'admin','Administrator')"),
     db.prepare('CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT,prefix TEXT)'),

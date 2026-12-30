@@ -14,7 +14,7 @@ before(async () => {
     b.onResolve({filter:/auth-server$/},()=>({path:'auth',namespace:'fixture'}));
     b.onResolve({filter:/document-notices$/},()=>({path:'notice',namespace:'fixture'}));
     b.onResolve({filter:/^@vercel\/blob$/},()=>({path:'blob',namespace:'fixture'}));
-    b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='auth'?"export async function getSession(){return {userId:1,username:'fixture-admin',displayName:'Fixture admin',isAdmin:true,permissions:[],clientId:null}} export async function requireAuth(){return null}":path==='notice'?"export async function notifyDocumentCreated(id){globalThis.monthlyFeeNotices.push(id)}":"export async function put(){throw new Error('Monthly billing must not upload files')} export async function del(){}"}));
+    b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='auth'?"export async function getSession(){return {userId:1,username:'fixture-admin',displayName:'Fixture admin',isAdmin:true,permissions:[],clientId:null}} export async function requireAuth(){return null}":path==='notice'?"export async function notifyDocumentCreated(id){globalThis.monthlyFeeNotices.push(id)}":"export async function put(){throw new Error('Monthly billing must not upload files')} export async function get(){throw new Error('Monthly billing must not read files')} export async function del(){}"}));
   }}]});
 });
 
@@ -33,7 +33,7 @@ async function fixture() {
   assert.ok(af);
   const rows = async sql => (await db.prepare(sql).all()).results;
   const count = async table => Number((await db.prepare(`SELECT COUNT(*) n FROM ${table}`).first()).n);
-  const client = async ({day=25, fee=40000, status='active', start='', profile=true, directoryFee=999, directoryStatus='prospect', schedule, agency='fmg'}={}) => {
+  const client = async ({day=25, fee=40000, status='active', start='', profile=true, directoryFee=999, directoryStatus='prospect', schedule, agency='fmg',clientType='',postTrialMonthlyFee=null,trialEnabled=false}={}) => {
     const name = `Monthly fixture ${crypto.randomUUID().slice(0,8)}`;
     const paymentSchedule=schedule??`${day}${day===1?'st':'th'} of every month`;
     const inserted = await db.prepare("INSERT INTO clients(name,company_name,owner_name,phone,agency_key,lifecycle_status,payment_schedule,monthly_fee,start_date) VALUES(?,?,'','',?,?,?,?,?)")
@@ -41,6 +41,8 @@ async function fixture() {
     const id = Number(inserted.meta.last_row_id);
     if(profile) await db.prepare('INSERT INTO client_ledger_profiles(client_id,agency_key,status,payment_schedule,monthly_fee_cents,start_date) VALUES(?,?,?,?,?,?)')
       .bind(id,agency,status,paymentSchedule,Math.round(fee*100),start).run();
+    await db.prepare("UPDATE clients SET client_type=?,post_trial_monthly_fee=?,trial_enabled=?,trial_revision=?,trial_enabled_at=? WHERE id=?")
+      .bind(clientType,postTrialMonthlyFee,trialEnabled?1:0,trialEnabled?1:0,trialEnabled?'2027-01-15T12:00:00.000Z':'',id).run();
     return id;
   };
   const invoice = async (id,{date='2026-12-25',description='Monthly Fees - January 2027',project='',type='invoice',categoryId=af.id,total=40000,status='Draft'}={}) => {
@@ -206,10 +208,88 @@ test('day31 bills once on the final February day and returns to day31 in March',
   assert.deepEqual((await f.rows('SELECT date FROM documents ORDER BY date')).map(row=>row.date),['2027-02-28','2027-03-31']);
 });
 
+test('retainer trial prices follow service months, including day25 prepayments, without changing old invoices or posting debits',async()=>{
+  const f=await fixture();
+  const id=await f.client({day:25,start:'2027-01-15',fee:1000,clientType:'retainer',postTrialMonthlyFee:1500,trialEnabled:true});
+  await f.app.runMonthlyFeeInvoices('2027-01-15');
+  for(const day of ['2027-01-25','2027-02-25','2027-03-25'])assert.equal((await f.app.runMonthlyFeeInvoices(day)).created,1);
+  const ledger=await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:id});
+  const aprilSummary=await f.app.monthlyFeeSummary(ledger.accounts,'2027-04-20');
+  assert.equal(aprilSummary.monthlyTotalCents,100000,'April is still the original fee');
+  assert.equal(aprilSummary.nextDueDate,'2027-04-25');assert.equal(aprilSummary.nextDueTotalCents,150000,'The May service month is paid in advance on April25');
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-04-25')).created,1);
+  assert.deepEqual(await f.rows('SELECT project,total FROM documents ORDER BY date'),[
+    {project:'Monthly Fees - February 2027',total:1000},{project:'Monthly Fees - March 2027',total:1000},
+    {project:'Monthly Fees - April 2027',total:1000},{project:'Monthly Fees - May 2027',total:1500},
+  ]);
+  const before=await f.rows('SELECT * FROM documents ORDER BY id');
+  await f.db.prepare('UPDATE clients SET post_trial_monthly_fee=2100,trial_revision=trial_revision+1 WHERE id=?').bind(id).run();
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-05-25')).created,1);
+  assert.deepEqual((await f.rows('SELECT * FROM documents ORDER BY id')).slice(0,4),before,'Previously generated invoices remain byte-for-byte unchanged');
+  assert.equal((await f.db.prepare('SELECT total FROM documents ORDER BY id DESC LIMIT 1').first()).total,2100);
+  assert.equal((await f.app.monthlyFeeSummary(ledger.accounts,'2027-05-26')).monthlyTotalCents,210000);
+  assert.equal(await f.count('client_financial_transactions'),0,'The admin still chooses Send To before a debit is posted');
+  assert.equal((await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:id})).totals.debitCents,0);
+});
+
+test('project clients never generate monthly invoices, while unconfirmed legacy retainers keep their original fee',async()=>{
+  const f=await fixture();
+  const project=await f.client({day:5,fee:5000,clientType:'project',start:'2027-01-15',trialEnabled:true,postTrialMonthlyFee:9000});
+  const legacy=await f.client({day:5,fee:1000,clientType:'retainer',start:'2027-01-15',postTrialMonthlyFee:2000});
+  await f.app.runMonthlyFeeInvoices('2027-05-01');
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-05-05')).created,1);
+  assert.deepEqual(await f.rows('SELECT client_id,total FROM documents'),[{client_id:legacy,total:1000}]);
+  const ledger=await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:null});
+  const summary=await f.app.monthlyFeeSummary(ledger.accounts,'2027-05-05');assert.equal(summary.eligibleClients,1);assert.equal(summary.monthlyTotalCents,100000);
+  assert.equal(await f.db.prepare('SELECT 1 FROM monthly_fee_invoice_cycles WHERE client_id=?').bind(project).first(),null);
+});
+
+test('zero-fee trials wait for the first paid service month, and month-end starts cross years correctly',async()=>{
+  const f=await fixture();
+  await f.client({day:25,start:'2026-10-31',fee:0,clientType:'retainer',postTrialMonthlyFee:1200,trialEnabled:true});
+  await f.app.runMonthlyFeeInvoices('2026-12-24');
+  assert.equal((await f.app.runMonthlyFeeInvoices('2026-12-25')).created,0,'January service is still the trial price');
+  const ledger=await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:null});
+  const summary=await f.app.monthlyFeeSummary(ledger.accounts,'2026-12-26');
+  assert.equal(summary.monthlyTotalCents,0);assert.equal(summary.nextDueDate,'2027-01-25');assert.equal(summary.nextDueTotalCents,120000);
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-01-25')).created,1,'October31 trial ends January31, so February is the first paid month');
+  assert.deepEqual(await f.rows('SELECT date,project,total FROM documents'),[{date:'2027-01-25',project:'Monthly Fees - February 2027',total:1200}]);
+});
+
+test('upgrading legacy schedule fingerprints preserves enrolled missed dates, without enrolling historical clients retroactively',async()=>{
+  const f=await fixture();const id=await f.client({day:5,fee:1000});
+  await f.app.runMonthlyFeeInvoices('2027-01-01');
+  const row=await f.db.prepare('SELECT fingerprint FROM monthly_fee_schedules WHERE client_id=?').bind(id).first();
+  const legacy=JSON.stringify(JSON.parse(row.fingerprint).slice(0,5));
+  await f.db.prepare('UPDATE monthly_fee_schedules SET fingerprint=? WHERE client_id=?').bind(legacy,id).run();
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-02-06')).created,2,'The upgrade keeps January1 enrollment and catches both legitimate missing cycles');
+  assert.deepEqual((await f.rows('SELECT date FROM documents ORDER BY date')).map(row=>row.date),['2027-01-05','2027-02-05']);
+  assert.equal((await f.db.prepare('SELECT start_date FROM monthly_fee_schedules WHERE client_id=?').bind(id).first()).start_date,'2027-01-01');
+});
+
+test('a concurrent trial fee edit fails the snapshot guard before reserving a serial or creating an invoice',async()=>{
+  const f=await fixture();const id=await f.client({day:25,fee:1000,start:'2027-01-15',clientType:'retainer',postTrialMonthlyFee:1500,trialEnabled:true});
+  await f.app.runMonthlyFeeInvoices('2027-04-20');
+  const originalBatch=f.db.batch;let changed=false;
+  f.db.batch=async statements=>{
+    if(!changed&&statements[0]?.asInput().sql.startsWith('INSERT INTO monthly_fee_guard')){
+      changed=true;await f.db.prepare('UPDATE clients SET post_trial_monthly_fee=1800,trial_revision=trial_revision+1 WHERE id=?').bind(id).run();
+    }
+    return originalBatch.call(f.db,statements);
+  };
+  try{const result=await f.app.runMonthlyFeeInvoices('2027-04-25');assert.equal(result.created,0);assert.equal(result.errors,1);}
+  finally{f.db.batch=originalBatch;}
+  assert.ok(changed);assert.equal(await f.count('documents'),0);assert.equal(await f.count('monthly_fee_invoice_cycles'),0);
+  assert.equal(Number((await f.db.prepare('SELECT counter FROM categories WHERE id=?').bind(f.af.id).first()).counter),Number(f.af.counter));
+  assert.equal((await f.app.runMonthlyFeeInvoices('2027-04-25')).created,1);
+  assert.equal((await f.db.prepare('SELECT total FROM documents').first()).total,1800);
+});
+
 test('monthly fees cron rejects missing or invalid authorization and reports billing failures',async()=>{
   await build({stdin:{contents:"export {GET} from './app/api/cron/monthly-fees/route';",resolveDir:process.cwd()},outfile:'work/monthly-fee-cron-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-cron-jobs',setup(b){
     b.onResolve({filter:/lib\/monthly-fee-scheduler$/},()=>({path:'monthly',namespace:'fixture'}));
-    b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export async function runScheduledMonthlyFees(){globalThis.fixtureCronCalls.push('monthly');return {created:1,existing:0,errors:globalThis.fixtureCronErrors}}"}));
+    b.onResolve({filter:/lib\/client-trial-notices$/},()=>({path:'trials',namespace:'fixture'}));
+    b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='monthly'?"export async function runScheduledMonthlyFees(){globalThis.fixtureCronCalls.push('monthly');return {created:1,existing:0,errors:globalThis.fixtureCronErrors}}":"export async function runClientTrialNotices(){return {created:0,pushed:0,pending:0,errors:0,pushErrors:0,skipped:0,exhausted:0}}"}));
   }}]});
   const cron=await import('../work/monthly-fee-cron-test.mjs');
   const originalSecret=process.env.CRON_SECRET;
@@ -224,7 +304,7 @@ test('monthly fees cron rejects missing or invalid authorization and reports bil
     assert.deepEqual(globalThis.fixtureCronCalls,[],'Unauthorized requests cannot create invoices');
     const success=await get('Bearer isolated-test-value');
     assert.equal(success.status,200);assert.equal(success.headers.get('cache-control'),'no-store');
-    assert.deepEqual(await success.json(),{monthlyInvoices:{created:1,existing:0,errors:0}});
+    assert.deepEqual(await success.json(),{monthlyInvoices:{created:1,existing:0,errors:0},clientTrials:{created:0,pushed:0,pending:0,errors:0,pushErrors:0,skipped:0,exhausted:0}});
     assert.deepEqual(globalThis.fixtureCronCalls,['monthly']);
     globalThis.fixtureCronErrors=1;
     assert.equal((await get('Bearer isolated-test-value')).status,500,'Partial billing failures must be visible to monitoring');
