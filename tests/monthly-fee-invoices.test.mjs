@@ -213,22 +213,64 @@ test('retainer trial prices follow service months, including day25 prepayments, 
   const id=await f.client({day:25,start:'2027-01-15',fee:1000,clientType:'retainer',postTrialMonthlyFee:1500,trialEnabled:true});
   await f.app.runMonthlyFeeInvoices('2027-01-15');
   for(const day of ['2027-01-25','2027-02-25','2027-03-25'])assert.equal((await f.app.runMonthlyFeeInvoices(day)).created,1);
+  const trialInvoices=await f.rows('SELECT * FROM documents ORDER BY id');
+  const trialInvoiceBytes=JSON.stringify(trialInvoices);
   const ledger=await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:id});
   const aprilSummary=await f.app.monthlyFeeSummary(ledger.accounts,'2027-04-20');
   assert.equal(aprilSummary.monthlyTotalCents,100000,'April is still the original fee');
   assert.equal(aprilSummary.nextDueDate,'2027-04-25');assert.equal(aprilSummary.nextDueTotalCents,150000,'The May service month is paid in advance on April25');
   assert.equal((await f.app.runMonthlyFeeInvoices('2027-04-25')).created,1);
+  assert.equal(JSON.stringify((await f.rows('SELECT * FROM documents ORDER BY id')).slice(0,trialInvoices.length)),trialInvoiceBytes,'The first new-rate invoice must not alter any old invoice field or serialized line items');
   assert.deepEqual(await f.rows('SELECT project,total FROM documents ORDER BY date'),[
     {project:'Monthly Fees - February 2027',total:1000},{project:'Monthly Fees - March 2027',total:1000},
     {project:'Monthly Fees - April 2027',total:1000},{project:'Monthly Fees - May 2027',total:1500},
   ]);
   const before=await f.rows('SELECT * FROM documents ORDER BY id');
+  assert.equal(JSON.parse(before.at(-1).items_json)[0].unitPrice,1500);
+  const afterTransitionBytes=JSON.stringify(before);
+  for(const day of ['2027-04-25','2027-04-26','2027-05-01']) {
+    assert.deepEqual(await f.app.runMonthlyFeeInvoices(day),{date:day,created:0,existing:0,errors:0});
+    assert.equal(JSON.stringify(await f.rows('SELECT * FROM documents ORDER BY id')),afterTransitionBytes,'Repeated next-month runs preserve every invoice and its original item JSON');
+  }
+  assert.equal(await f.count('monthly_fee_invoice_cycles'),4);
+  assert.equal(Number((await f.db.prepare('SELECT counter FROM categories WHERE id=?').bind(f.af.id).first()).counter),Number(f.af.counter)+4,'Retries must not consume serial numbers');
   await f.db.prepare('UPDATE clients SET post_trial_monthly_fee=2100,trial_revision=trial_revision+1 WHERE id=?').bind(id).run();
   assert.equal((await f.app.runMonthlyFeeInvoices('2027-05-25')).created,1);
   assert.deepEqual((await f.rows('SELECT * FROM documents ORDER BY id')).slice(0,4),before,'Previously generated invoices remain byte-for-byte unchanged');
   assert.equal((await f.db.prepare('SELECT total FROM documents ORDER BY id DESC LIMIT 1').first()).total,2100);
   assert.equal((await f.app.monthlyFeeSummary(ledger.accounts,'2027-05-26')).monthlyTotalCents,210000);
   assert.equal(await f.count('client_financial_transactions'),0,'The admin still chooses Send To before a debit is posted');
+  assert.equal((await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:id})).totals.debitCents,0);
+});
+
+test('normal payment dates keep the trial-ending month at the old price and only the following month uses the new price',async()=>{
+  const f=await fixture();
+  const id=await f.client({day:5,start:'2027-01-15',fee:1000,clientType:'retainer',postTrialMonthlyFee:1500,trialEnabled:true});
+  await f.app.runMonthlyFeeInvoices('2027-01-15');
+  for(const day of ['2027-02-05','2027-03-05','2027-04-05'])assert.equal((await f.app.runMonthlyFeeInvoices(day)).created,1);
+  const oldInvoices=await f.rows('SELECT * FROM documents ORDER BY id');
+  assert.deepEqual(oldInvoices.map(({project,total})=>({project,total})),[
+    {project:'Monthly Fees - February 2027',total:1000},
+    {project:'Monthly Fees - March 2027',total:1000},
+    {project:'Monthly Fees - April 2027',total:1000},
+  ]);
+  const oldInvoiceBytes=JSON.stringify(oldInvoices);
+  for(const day of ['2027-04-15','2027-04-30','2027-05-04'])assert.equal((await f.app.runMonthlyFeeInvoices(day)).created,0,'Trial expiry does not create a second April invoice or charge before the due date');
+  assert.deepEqual(await f.app.runMonthlyFeeInvoices('2027-05-05'),{date:'2027-05-05',created:1,existing:0,errors:0});
+  const allInvoices=await f.rows('SELECT * FROM documents ORDER BY id');
+  assert.equal(JSON.stringify(allInvoices.slice(0,oldInvoices.length)),oldInvoiceBytes,'Original rows and serialized items remain identical after the new price starts');
+  assert.equal(allInvoices.at(-1).project,'Monthly Fees - May 2027');
+  assert.equal(allInvoices.at(-1).date,'2027-05-05');
+  assert.equal(allInvoices.at(-1).total,1500);
+  assert.equal(JSON.parse(allInvoices.at(-1).items_json)[0].unitPrice,1500);
+  const allInvoiceBytes=JSON.stringify(allInvoices);
+  for(const day of ['2027-05-05','2027-05-06']) {
+    assert.deepEqual(await f.app.runMonthlyFeeInvoices(day),{date:day,created:0,existing:0,errors:0});
+    assert.equal(JSON.stringify(await f.rows('SELECT * FROM documents ORDER BY id')),allInvoiceBytes);
+  }
+  assert.equal(await f.count('monthly_fee_invoice_cycles'),4);
+  assert.equal(Number((await f.db.prepare('SELECT counter FROM categories WHERE id=?').bind(f.af.id).first()).counter),Number(f.af.counter)+4);
+  assert.equal(await f.count('client_financial_transactions'),0,'A generated invoice still requires manual Send To');
   assert.equal((await f.app.getClientLedgerState({year:2027,month:null,currency:'EGP',clientId:id})).totals.debitCents,0);
 });
 
