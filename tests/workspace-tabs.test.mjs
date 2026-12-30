@@ -108,6 +108,15 @@ test('selecting unknown/current tabs is harmless and back restores visited tabs 
   assert.deepEqual(state.history, []);
 });
 
+test('talent account shortcuts preserve separate mounted statements and the account overview',()=>{
+  let state=initialWorkspaceTabs();
+  for(const page of [tab('crew-overview','crew-ledger'),tab('crew-2','crew-ledger',{crewId:2}),tab('crew-3','crew-ledger',{crewId:3})]) state=openWorkspaceTab(state,page);
+  assert.equal(state.tabs.length,4);
+  assert.equal(openWorkspaceTab(state,tab('unused','crew-ledger',{crewId:2})).activeId,'crew-2');
+  assert.equal(openWorkspaceTab(state,tab('unused','crew-ledger',{crewId:null})).activeId,'crew-overview');
+  assert.equal(restrictWorkspaceTabs(state,['home']).tabs.length,1);
+});
+
 test('selection without remembering preserves history and long navigation remains bounded', () => {
   let state = openWorkspaceTab(initialWorkspaceTabs(), tab('tasks', 'tasks'));
   const history = state.history;

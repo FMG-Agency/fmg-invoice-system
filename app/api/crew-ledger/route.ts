@@ -1,0 +1,11 @@
+import { z } from 'zod';
+import { getSession, requirePermission } from '../../lib/auth-server';
+import { CrewLedgerError, crewLedgerAction, crewLedgerQuery, getCrewLedgerState, mutateCrewLedger } from '../../lib/crew-ledger';
+
+export const runtime='nodejs';
+export const dynamic='force-dynamic';
+function query(request:Request){const params=new URL(request.url).searchParams;return crewLedgerQuery.parse({year:params.has('year')?Number(params.get('year')):Number(new Intl.DateTimeFormat('en',{timeZone:'Africa/Cairo',year:'numeric'}).format(new Date())),month:params.get('month')?Number(params.get('month')):null,crewId:params.get('crewId')?Number(params.get('crewId')):null});}
+async function access(request:Request){const denied=await requirePermission(request,'finance');if(denied)return denied;const session=await getSession(request);if(!session||session.clientId!==null)return Response.json({error:'Access denied.'},{status:403});return session;}
+function failure(error:unknown){if(error instanceof z.ZodError)return Response.json({error:error.issues[0]?.message||'Invalid details.'},{status:400});if(error instanceof CrewLedgerError)return Response.json({error:error.message},{status:error.status});console.error('Talent account operation failed');return Response.json({error:'Could not load or save the talent account. Please try again.'},{status:500});}
+export async function GET(request:Request){try{const session=await access(request);if(session instanceof Response)return session;return Response.json({...await getCrewLedgerState(query(request)),canManage:!session.preview},{headers:{'Cache-Control':'private, no-store'}});}catch(error){return failure(error);}}
+export async function POST(request:Request){try{const session=await access(request);if(session instanceof Response)return session;if(session.preview)return Response.json({error:'Account view is read-only.'},{status:403});const origin=request.headers.get('origin');if(origin&&origin!==new URL(request.url).origin)return Response.json({error:'Invalid request origin.'},{status:403});const selected=query(request),action=crewLedgerAction.parse(await request.json());await mutateCrewLedger(action,session);return Response.json({...await getCrewLedgerState(selected),canManage:true},{headers:{'Cache-Control':'private, no-store'}});}catch(error){return failure(error);}}

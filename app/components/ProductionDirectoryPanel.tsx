@@ -2,6 +2,7 @@
 
 import {
   Camera,
+  BookOpen,
   CheckCircle2,
   ExternalLink,
   Link2,
@@ -93,7 +94,7 @@ function DirectoryModal({ title, description, onClose, children }: {
   </div>;
 }
 
-export function ProductionDirectoryPanel({ showToast }: { showToast: (message: string) => void }) {
+export function ProductionDirectoryPanel({ showToast, onOpenAccount }: { showToast: (message: string) => void; onOpenAccount?:(crewId:number)=>void }) {
   const [state, setState] = useState<ProductionState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -242,6 +243,7 @@ export function ProductionDirectoryPanel({ showToast }: { showToast: (message: s
           </div>}
           {member.notes && <p>{member.notes}</p>}
           <button className={styles.secondaryAction} onClick={() => setHistoryMember(member)}>Shoot history & reviews</button>
+          {onOpenAccount && <button type="button" className={styles.secondaryAction} onClick={()=>onOpenAccount(member.id)}><BookOpen size={16}/> Account statement</button>}
           {state.canManageDirectory && <ResourcePhoto hasPhoto={Boolean(member.photoUrl)} kind="crew" id={member.id} showToast={showToast} onSaved={async () => { const response = await fetch("/api/production", { cache: "no-store" }); if (!response.ok) throw new Error("Could not refresh photo."); setState(normalizeState(await response.json())); }} />}
           <footer>{member.profileUrl ? <a href={member.profileUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open portfolio</a> : <span>No personal portfolio link</span>}{state.canManageDirectory && <button type="button" onClick={() => openCrew(member)}><Pencil size={14} /> Edit</button>}{state.canManageDirectory && <button type="button" disabled={saving} onClick={() => void deleteCrew(member)} aria-label={`Delete ${member.name}`}><Trash2 size={14} /> Delete</button>}</footer>
         </article>;

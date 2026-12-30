@@ -1,7 +1,7 @@
 import type { CompanyKey, DocumentRecord } from "../types";
 
-export type WorkspaceView = "finance-home" | "client-ledger" | "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
-export type WorkspaceTab = { id: string; view: WorkspaceView; companyKey: CompanyKey; editing: DocumentRecord | null; orderId: number | null; generation: number };
+export type WorkspaceView = "crew-ledger" | "finance-home" | "client-ledger" | "treasury" | "manual-requests" | "trash" | "home" | "dashboard" | "tasks" | "standard-tasks" | "invoice" | "quotation" | "media-guide" | "work-order" | "production-directory" | "clients" | "client-portal-admin" | "employees" | "attendance" | "requests" | "categories" | "data" | "settings" | "users";
+export type WorkspaceTab = { id: string; view: WorkspaceView; companyKey: CompanyKey; editing: DocumentRecord | null; orderId: number | null; crewId?:number|null; generation: number };
 export type WorkspaceTabs = { tabs: WorkspaceTab[]; activeId: string; history: string[] };
 
 export function initialWorkspaceTabs(): WorkspaceTabs {
@@ -17,7 +17,7 @@ export function openWorkspaceTab(state: WorkspaceTabs, candidate: WorkspaceTab, 
   // Saved documents have a single editor; opening them again must not replace an unsaved draft.
   const existing = state.tabs.find(tab => tab.view === candidate.view && (
     candidate.editing ? tab.editing?.id === candidate.editing.id
-      : !forceNew && !tab.editing && tab.orderId === candidate.orderId &&
+      : !forceNew && !tab.editing && tab.orderId === candidate.orderId && (tab.crewId??null)===(candidate.crewId??null) &&
         (!['invoice', 'quotation'].includes(candidate.view) || tab.companyKey === candidate.companyKey)
   ));
   return existing ? selectWorkspaceTab(state, existing.id)

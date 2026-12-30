@@ -4,7 +4,7 @@ import { del } from '@vercel/blob';
 import { reconcileInvoicePaymentStatement } from './invoice-payments';
 import { ensureClientTransactionSign } from './client-accounts';
 
-const kinds: Record<string,string> = {treasury_transfers:'Treasury Transfers',client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
+const kinds: Record<string,string> = {crew_ledger_movements:'Talent Accounts',treasury_transfers:'Treasury Transfers',client_ledger_history:'Client Accounts',client_product_arrivals:'Product Arrivals',documents:'Documents',production_work_orders:'Work Orders',agency_tasks:'Tasks',production_crew_members:'Talent & Crew',clients:'Clients',categories:'Categories',employee_requests:'Employee Requests',payroll_adjustments:'Payroll Adjustments',client_financial_transactions:'Transactions',client_monthly_retainers:'Retainers',client_portal_plans:'Client Plans',system_notifications:'Notifications'};
 type Row = Record<string, unknown>;
 type Link = {table:string;column:string;ids:number[];created:Record<string,string>;invoiceLinkKinds?:Record<string,string>};
 type Snapshot = {row:Row;children:Record<string,Row[]>;links:Link[]};
@@ -162,7 +162,11 @@ export async function restoreTrash(id:number,actor?:Pick<AuthSession,'userId'|'d
     statements.push(database.prepare(`UPDATE ${q(table)} SET photo_key=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND photo_key='' AND ${guard}`).bind(snapshot.row.photo_key,item.source_id,id));
   }else if(table==='production_crew_members'){
     statements.push(database.prepare(`UPDATE production_crew_members SET deleted_at='',active=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at<>'' AND ${guard}`).bind(snapshot.row.active,item.source_id,id));
-  }else{insert(table,snapshot.row);}
+  }else{
+    // Restoring a movement invalidates forms opened before its deletion.
+    if(table==='crew_ledger_movements') snapshot.row.version=Number(snapshot.row.version||1)+1;
+    insert(table,snapshot.row);
+  }
   for(const [child,rows] of Object.entries(snapshot.children)){
     if(!(children[table]||[]).some(([name])=>name===child)) throw new Error('Invalid trash relationship');
     for(const row of rows) insert(child,row);

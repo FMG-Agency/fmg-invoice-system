@@ -1,5 +1,6 @@
 import { database } from "./database";
 import { ensureDocumentMetadata } from "./document-metadata";
+import { ensureCrewLedgerOrderIdentity } from "./crew-ledger-identity";
 
 const productionSchema = [
   `CREATE TABLE IF NOT EXISTS production_work_orders (
@@ -109,6 +110,7 @@ let productionDatabaseReady: Promise<void> | null = null;
 export async function ensureProductionDatabase() {
   productionDatabaseReady ??= (async () => {
     await database.batch(productionSchema.map((statement) => database.prepare(statement)));
+    await ensureCrewLedgerOrderIdentity();
     await database.batch(modelDirectorySeed.map(([name, phone, notes]) => database.prepare(`INSERT INTO production_crew_members
         (category, name, phone, profile_url, notes, active)
       SELECT 'model', ?, ?, '', ?, 1

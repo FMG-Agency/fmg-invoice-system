@@ -71,6 +71,7 @@ import { NotificationCenter } from "./NotificationCenter";
 import { RequestsPanel } from "./RequestsPanel";
 import { TasksPanel } from "./TasksPanel";
 import { ProductionDirectoryPanel } from "./ProductionDirectoryPanel";
+import { CrewLedgerPanel } from "./CrewLedgerPanel";
 import { InvoiceSendAction } from "./InvoiceSendAction";
 import { documentArchiveState, documentArchiveFilters } from "../lib/document-archive";
 import { DocumentPdfPreview } from "./DocumentPdfPreview";
@@ -217,6 +218,7 @@ const emptyHrState: HrState = {
 const navItems: Array<{ id: View; label: string; eyebrow: string; icon: typeof LayoutDashboard; permission: AccessPermission | "users" }> = [
   { id: "finance-home", label: "Home", eyebrow: "Client balances & plans", icon: LayoutDashboard, permission: "finance" },
   { id: "client-ledger", label: "Client Accounts", eyebrow: "Statements & payments", icon: UsersRound, permission: "finance" },
+  { id: "crew-ledger", label: "Talent Accounts", eyebrow: "Crew fees & payments", icon: Camera, permission: "finance" },
   { id: "treasury", label: "Treasury", eyebrow: "Income & expenses", icon: CircleDollarSign, permission: "finance" },
   { id: "home", label: "Home", eyebrow: "Your workspace", icon: House, permission: "dashboard" },
   { id: "dashboard", label: "Dashboard", eyebrow: "Overview", icon: LayoutDashboard, permission: "dashboard" },
@@ -252,7 +254,7 @@ const navSections: NavSection[] = [
   { id: "standard-tasks", item: "standard-tasks" },
   { id: "production", label: "Production", eyebrow: "Orders, talent & crew", icon: FilePenLine, items: ["work-order", "production-directory"] },
   { id: "documents", label: "Documents", eyebrow: "Create & archive", icon: FileText, items: ["invoice", "quotation", "data"] },
-  { id: "finance", label: "Finance", eyebrow: "Clients & cashbook", icon: CircleDollarSign, items: ["finance-home", "client-ledger", "treasury"] },
+  { id: "finance", label: "Finance", eyebrow: "Accounts & cashbook", icon: CircleDollarSign, items: ["finance-home", "client-ledger", "crew-ledger", "treasury"] },
   { id: "clients", label: "Clients", eyebrow: "Directory & experience", icon: UsersRound, items: ["clients", "client-portal-admin"] },
   { id: "services", label: "Services", eyebrow: "Catalog & categories", icon: Sparkles, items: ["media-guide", "categories"] },
   { id: "people", label: "Employees", eyebrow: "Team & payroll", icon: UserRound, items: ["employees", "manual-requests", "attendance", "requests"] },
@@ -271,6 +273,7 @@ function navGroupForView(next: View): NavGroupId | null {
 const viewCopy: Record<View, { eyebrow: string; title: string; description: string }> = {
   "finance-home": { eyebrow: "FINANCE", title: "Finance overview", description: "Client balances, collections, advances, and monthly plans in one place." },
   "client-ledger": { eyebrow: "FINANCE", title: "Client accounts", description: "Review each client's statement, invoice charges, payments, and running balance." },
+  "crew-ledger": { eyebrow: "TALENT ACCOUNTS", title: "Talent accounts", description: "Agreed shoot fees, payments, and a clear statement for every photographer, videographer, and model." },
   treasury: {eyebrow:"FINANCE",title:"Treasury",description:"Monthly cashbook · opening balance, income, expenses, and closing balance."},
   "manual-requests": {eyebrow:"PEOPLE OPERATIONS",title:"Manual requests",description:"Record assignments, overtime, departure and absence permissions for an employee."},
   trash: {eyebrow:"RECENTLY DELETED",title:"Trash",description:"Recover deleted records within 7 days."},
@@ -534,10 +537,10 @@ export function FmgSystem() {
     return item.permission === "users" ? access.isAdmin : canAccess(access.permissions, item.permission, access.isAdmin);
   }
 
-  function openPage(next: View, options: { forceNew?: boolean; editing?: DocumentRecord; orderId?: number; company?: CompanyKey } = {}) {
+  function openPage(next: View, options: { forceNew?: boolean; editing?: DocumentRecord; orderId?: number; crewId?: number; company?: CompanyKey } = {}) {
     if (!canOpenView(next)) return showToast("You do not have access to this area.");
     captureWorkspaceScroll();
-    const candidate: WorkspaceTab = { id: crypto.randomUUID(), view: next, companyKey: options.editing?.companyKey || options.company || preferredCompany, editing: options.editing ?? null, orderId: options.orderId ?? null, generation: 0 };
+    const candidate: WorkspaceTab = { id: crypto.randomUUID(), view: next, companyKey: options.editing?.companyKey || options.company || preferredCompany, editing: options.editing ?? null, orderId: options.orderId ?? null, crewId:options.crewId??null, generation: 0 };
     setWorkspace(current => openWorkspaceTab(current, candidate, options.forceNew));
     setOpenNavGroup(navGroupForView(next));
     setMenuOpen(false);
@@ -859,6 +862,7 @@ export function FmgSystem() {
 
           {(view === "finance-home" || view === "client-ledger") && <ClientLedgerPanel key={view} initialTab={view === "finance-home" ? "home" : "accounts"} showToast={showToast} onOpenTreasury={() => chooseView("treasury")} onOpenInvoice={canOpenView("invoice") ? (invoiceId) => void openNotificationTarget("invoice", invoiceId) : undefined} />}
           {view === "treasury" && <TreasuryPanel showToast={showToast} />}
+          {view === "crew-ledger" && <CrewLedgerPanel initialCrewId={tab.crewId} showToast={showToast} onOpenWorkOrder={canOpenView("work-order") ? openLinkedWorkOrder : undefined} />}
           {view === "home" && <HomePage name={auth.displayName || auth.username} role={auth.roleLabel} chooseView={chooseView} canOpenView={canOpenView} />}
           {view === "dashboard" && <Dashboard state={state} hrState={hrState} chooseView={chooseView} canOpenView={canOpenView} />}
           {view === "trash" && auth.isAdmin && <TrashPanel showToast={showToast} onRestored={() => void loadWorkspace()} />}
@@ -871,7 +875,7 @@ export function FmgSystem() {
           {view === "requests" && <RequestsPanel showToast={showToast} />}
           {view === "categories" && <CategoriesPanel categories={state.categories} mutate={mutate} busy={busy} showToast={showToast} />}
           {view === "media-guide" && <section className="panel catalog-page-panel"><QuotationCatalog catalog={state.quotationCatalog} mutate={mutate} busy={busy} showToast={showToast} /></section>}
-          {view === "production-directory" && <ProductionDirectoryPanel showToast={showToast} />}
+          {view === "production-directory" && <ProductionDirectoryPanel showToast={showToast} onOpenAccount={canOpenView("crew-ledger") ? crewId=>openPage("crew-ledger",{crewId}) : undefined} />}
           {view === "work-order" && <WorkOrderPanel initialOrderId={tab.orderId} showToast={showToast} onWorkspaceChanged={async () => { await loadWorkspace(auth); }} onOpenDraftInvoice={(invoiceId) => {
             const invoice = state.documents.find((document) => document.id === invoiceId);
             if (!invoice) return showToast("Reload the workspace to open this Draft invoice.");
