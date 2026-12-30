@@ -138,6 +138,8 @@
 .tableScroll::-webkit-scrollbar-thumb { background: var(--muted); border: 3px solid var(--surface-2); border-radius: 8px; }
 .tableScroll table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: right; font-size: 12px; }
 .accountTable { min-width: 1390px; }
+.accountTableScroll .accountTable, .accountTableScroll .accountTable th, .accountTableScroll .accountTable td { text-align: left; }
+.accountTableScroll .nameButton > svg { transform: rotate(180deg); }
 .statementTable { min-width: 1160px; }
 .statementSurface { min-width: 0; text-align: left; }
 .statementSurface .statementTable, .statementSurface .statementTable th, .statementSurface .statementTable td { text-align: left; }

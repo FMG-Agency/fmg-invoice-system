@@ -11,22 +11,22 @@ type LedgerReportInput = { year: number; periodLabel: string; currency: string; 
 
 export function clientAccountsReport(accounts: ClientLedgerAccount[], input: LedgerReportInput): FinanceReport {
   return {
-    title: "حسابات العملاء", subtitle: [input.periodLabel, input.currency, `${accounts.length} حساب ظاهر`, input.filterLabel].filter(Boolean).join(" · "),
-    filename: `FMG-Client-Accounts-${input.year}-${input.currency}`, currency: input.currency, landscape: true,
+    title: "Client Accounts", subtitle: [input.periodLabel, input.currency, `${accounts.length} accounts shown`, input.filterLabel].filter(Boolean).join(" · "),
+    filename: `FMG-Client-Accounts-${input.year}-${input.currency}`, currency: input.currency, landscape: true, language: "en", direction: "ltr",
     columns: [
-      { key: "name", label: "العميل", width: 1.6 }, { key: "status", label: "الحالة", width: .8 },
-      { key: "agency", label: "الشركة / النشاط", width: 1.5 }, { key: "fee", label: "الاشتراك الشهري EGP", type: "money", width: 1 },
-      { key: "schedule", label: "موعد السداد", width: 1.3 }, { key: "opening", label: "افتتاحي الفترة", type: "money" },
-      { key: "debit", label: "مدين", type: "money" }, { key: "credit", label: "دائن", type: "money" }, { key: "balance", label: "الرصيد", type: "money" },
+      { key: "name", label: "Client", width: 1.6 }, { key: "status", label: "Status", width: .8 },
+      { key: "agency", label: "Company / Activity", width: 1.5 }, { key: "fee", label: "Monthly Fee · EGP", type: "money", width: 1 },
+      { key: "schedule", label: "Payment Date", width: 1.3 }, { key: "opening", label: "Opening Balance", type: "money" },
+      { key: "debit", label: "Debit", type: "money" }, { key: "credit", label: "Credit", type: "money" }, { key: "balance", label: "Balance", type: "money" },
     ],
     rows: accounts.map(account => ({ name: account.name, status: statusLabels[account.status], agency: [agencyName(account.agencyKey), account.activity].filter(Boolean).join(" / "), fee: account.monthlyFeeCents / 100, schedule: account.paymentSchedule || "—", opening: account.openingCents / 100, debit: account.debitCents / 100, credit: account.creditCents / 100, balance: account.balanceCents / 100 })),
     summary: [
-      { label: "افتتاحي الحسابات الظاهرة", value: sum(accounts, account => account.openingCents), type: "money" },
-      { label: "مدين الحسابات الظاهرة", value: sum(accounts, account => account.debitCents), type: "money" },
-      { label: "دائن الحسابات الظاهرة", value: sum(accounts, account => account.creditCents), type: "money" },
-      { label: "رصيد الحسابات الظاهرة", value: sum(accounts, account => account.balanceCents), type: "money" },
+      { label: "Opening Balance (Shown Accounts)", value: sum(accounts, account => account.openingCents), type: "money" },
+      { label: "Debit (Shown Accounts)", value: sum(accounts, account => account.debitCents), type: "money" },
+      { label: "Credit (Shown Accounts)", value: sum(accounts, account => account.creditCents), type: "money" },
+      { label: "Balance (Shown Accounts)", value: sum(accounts, account => account.balanceCents), type: "money" },
     ],
-    footer: `الملف يشمل الحسابات الظاهرة وبنفس ترتيب الشاشة. الأرصدة بعملة ${input.currency}، والاشتراكات الشهرية بالجنيه المصري EGP.`,
+    footer: `This report includes visible accounts in the same order as the screen. Balances are in ${input.currency}; monthly fees are in EGP.`,
   };
 }
 

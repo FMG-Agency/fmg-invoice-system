@@ -11,7 +11,7 @@ test('account export preserves current order, filtered totals and numeric curren
  const report=clientAccountsReport([{...account,clientId:10,name:'Second',balanceCents:-10000},account],input);
  assert.deepEqual(report.rows.map(row=>row.name),['Second','عميل تجريبي']);
  assert.equal(report.rows[1].fee,123.45);
- assert.equal(report.summary.find(row=>row.label==='رصيد الحسابات الظاهرة').value,900);
+ assert.equal(report.summary.find(row=>row.label==='Balance (Shown Accounts)').value,900);
  assert.match(report.subtitle,/بحث: تصوير/);
 });
 test('filtered statement keeps actual balance and excludes opening rows from visible movement totals',()=>{
