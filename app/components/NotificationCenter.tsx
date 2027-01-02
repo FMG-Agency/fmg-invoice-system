@@ -3,7 +3,9 @@
 import { Bell, BellOff, BellRing, CheckCheck, Smartphone, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NotificationsState, NotificationTargetView, SystemNotification } from "../types";
-import { getNotificationCategory, notificationCategories, type NotificationCategory } from "../lib/notification-categories";
+import { getNotificationCategory, notificationCategories } from "../lib/notification-categories";
+import { matchesFilter } from "../lib/filters";
+import { MultiSelectFilter } from "./MultiSelectFilter";
 
 const emptyState: NotificationsState = {
   notifications: [],
@@ -45,7 +47,7 @@ export function NotificationCenter({
   const [state, setState] = useState<NotificationsState>(emptyState);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [category, setCategory] = useState<NotificationCategory | "all">("all");
+  const [category, setCategory] = useState<string[]>([]);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission>("default");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -174,7 +176,7 @@ export function NotificationCenter({
     setBusy(true);
     try {
       setState(await post(id === undefined ? { action: "clearAll" } : { action: "delete", id }));
-      if (id === undefined) setCategory("all");
+      if (id === undefined) setCategory([]);
       showToast(id === undefined ? "All notifications cleared." : "Notification deleted.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not delete notifications.");
@@ -185,13 +187,11 @@ export function NotificationCenter({
     const notifications = state.notifications.filter((notification) => getNotificationCategory(notification) === group.id);
     return { ...group, count: notifications.length, unread: notifications.filter((notification) => !notification.read).length };
   });
-  const visibleNotifications = category === "all" ? state.notifications : state.notifications.filter((notification) => getNotificationCategory(notification) === category);
-  const selectedGroup = groups.find((group) => group.id === category);
+  const visibleNotifications = state.notifications.filter((notification) => matchesFilter(category, getNotificationCategory(notification)));
+  const selectedGroup = category.length === 1 ? groups.find((group) => group.id === category[0]) : undefined;
+  const categoryLabel = category.length ? groups.filter(group => category.includes(group.id)).map(group => group.label).join(" + ") : "All";
   const visibleUnread = visibleNotifications.filter((notification) => !notification.read).length;
-  const filters = [
-    { id: "all" as const, label: "All", description: "All recent notifications", count: state.notifications.length, unread: state.notifications.filter((notification) => !notification.read).length },
-    ...groups.filter((group) => group.id !== "other" || group.count > 0 || category === "other"),
-  ];
+  const filters = groups.filter((group) => group.id !== "other" || group.count > 0 || category.includes("other"));
 
   return <div className="notification-center" ref={rootRef}>
     <button className="icon-button notification-button" aria-label={`Notifications${state.unreadCount ? `, ${state.unreadCount} unread` : ""}`} aria-expanded={open} onClick={() => { setOpen((current) => !current); void load(true); }}>
@@ -208,15 +208,15 @@ export function NotificationCenter({
         <span><strong>{pushEnabled ? "Device alerts are on" : "Get alerts on this device"}</strong><small>{permissionBlocked ? "Notifications are blocked. Allow Notifications in this site's browser settings and your device settings, then return here." : iphoneInstallNeeded ? "On iPhone or iPad (iOS/iPadOS 16.4+): open in Safari, use Share → Add to Home Screen, then open FMG System from its icon and tap Enable." : !supported ? "This browser does not support device alerts. Use a supported browser; your updates remain in this bell." : !state.pushConfigured ? "Device alerts are unavailable in this environment. Your updates remain in this bell." : pushEnabled ? "Device alerts are enabled. Delivery also depends on your device's notification and Focus settings." : "Tap Enable, then choose Allow when your browser asks."}</small></span>
         {pushEnabled ? <button onClick={disablePush} disabled={busy} className="push-toggle off"><BellOff size={15} /> Off</button> : <button onClick={enablePush} disabled={busy || permissionBlocked || !supported || !state.pushConfigured || iphoneInstallNeeded} className="push-toggle">{iphoneInstallNeeded ? "Install first" : "Enable"}</button>}
       </div>
-      <div className="notification-categories" role="group" aria-label="Filter notifications by category">
-        {filters.map((group) => <button key={group.id} type="button" className={`notification-category${category === group.id ? " active" : ""}`} aria-pressed={category === group.id} aria-controls="notification-results" aria-label={`${group.label}, ${group.count} recent notifications, ${group.unread} unread`} title={group.description} onClick={() => setCategory(group.id)}><span>{group.label}</span><b>{group.count}</b>{group.unread > 0 && <i className="notification-category-unread" aria-hidden="true" />}</button>)}
+      <div className="notification-categories notification-filter">
+        <MultiSelectFilter label="Categories" ariaLabel="Filter notifications by category" value={category} onChange={setCategory} allLabel={`All categories · ${state.notifications.length}`} options={filters.map(group => ({value: group.id, label: `${group.label} · ${group.count} recent · ${group.unread} unread`}))} />
       </div>
-      <div className="notification-results-heading" aria-live="polite"><span><strong>{selectedGroup?.label || "All"}</strong> · {visibleNotifications.length} recent</span><span>{visibleUnread} unread</span></div>
-      <div className="notification-list" id="notification-results" aria-label={`${selectedGroup?.label || "All"} notifications`}>
+      <div className="notification-results-heading" aria-live="polite"><span><strong>{categoryLabel}</strong> · {visibleNotifications.length} recent</span><span>{visibleUnread} unread</span></div>
+      <div className="notification-list" id="notification-results" aria-label={`${categoryLabel} notifications`}>
         {visibleNotifications.length ? visibleNotifications.map((notification) => <div key={notification.id} className="notification-row"><button disabled={busy} className={notification.read ? "notification-item" : "notification-item unread"} onClick={() => void openNotification(notification)}>
           <span className="notification-dot" />
           <span><strong>{notification.title}</strong><p>{notification.message}</p><small className="notification-meta"><span className="notification-kind">{notificationCategories.find((group) => group.id === getNotificationCategory(notification))?.label}</span><span>{relativeTime(notification.createdAt)}</span></small></span>
-        </button><button className="notification-delete" disabled={busy} onClick={() => void removeNotifications(notification.id)} aria-label={`Delete notification: ${notification.title}`} title="Delete notification"><Trash2 size={16} /></button></div>) : <div className="notification-empty"><Bell size={22} /><strong>{selectedGroup ? `No ${selectedGroup.label === "Doc" ? "document" : selectedGroup.label.toLowerCase()} notifications yet` : "You’re all caught up"}</strong><span>{selectedGroup ? `${selectedGroup.description} will appear here.` : "Tasks, work orders, requests, invoices and quotations will appear here."}</span></div>}
+        </button><button className="notification-delete" disabled={busy} onClick={() => void removeNotifications(notification.id)} aria-label={`Delete notification: ${notification.title}`} title="Delete notification"><Trash2 size={16} /></button></div>) : <div className="notification-empty"><Bell size={22} /><strong>{selectedGroup ? `No ${selectedGroup.label === "Doc" ? "document" : selectedGroup.label.toLowerCase()} notifications yet` : category.length ? "No notifications in these categories" : "You’re all caught up"}</strong><span>{selectedGroup ? `${selectedGroup.description} will appear here.` : "Tasks, work orders, requests, invoices and quotations will appear here."}</span></div>}
       </div>
       <p className="notification-history-note">Latest 60 notifications per category · Clear all applies to every category.</p>
     </section>}

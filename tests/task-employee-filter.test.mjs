@@ -16,7 +16,7 @@ await build({
         export const useState = initial => globalThis.employeeFilterHooks.useState(initial);
         export const useMemo = callback => callback();
         export const useRef = initial => ({current: initial});
-        export const useEffect = () => {};
+        export const useEffect = () => {}; export const useLayoutEffect = () => {};
         export const useId = () => 'employee-filter';`
     }));
   }}],
@@ -93,10 +93,10 @@ function harness(role = 'administrator', {monthly = false, combined = true, sour
   }};
   const flush = () => {while (queue.length) queue.shift()();};
   const nodes = () => {flush(); cursor = 0; globalThis.employeeFilterHooks = hooks; return elements(TaskWorkspace({month: monthly ? '2027-01' : '', combined, listView: !monthly, showToast() {}}));};
-  const employee = () => nodes().find(node => node.type === 'select' && node.props['aria-label'] === 'Filter tasks by employee');
+  const employee = () => nodes().find(node => node.props.ariaLabel === 'Filter tasks by employee');
   const field = caption => {
     const all = nodes();
-    const direct = all.find(node => ['select', 'input'].includes(node.type) && node.props['aria-label'] === caption);
+    const direct = all.find(node => (['select', 'input'].includes(node.type) && node.props['aria-label'] === caption) || (node.props.options && (node.props.ariaLabel || node.props.label) === caption));
     if (direct) return direct;
     const label = all.find(node => node.type === 'label' && text(Array.isArray(node.props.children) ? node.props.children[0] : node.props.children).trim() === caption);
     const found = elements(label).find(node => ['select', 'input'].includes(node.type));
@@ -105,7 +105,7 @@ function harness(role = 'administrator', {monthly = false, combined = true, sour
   };
   const change = (caption, value) => {
     const control = field(caption), target = {value: String(value)}, event = {target, currentTarget: target};
-    control.props.onChange(event);
+    control.props.onChange(control.props.options ? (Array.isArray(value) ? value : value === 'all' ? [] : [String(value)]) : event);
     target.value = control.props.value;
     event.currentTarget = null;
     flush();
@@ -137,18 +137,18 @@ test('employee filter is visible for administrators and account managers only', 
 
 test('one employee choice matches primary and additional assignees in regular and monthly tasks', () => {
   const view = harness();
-  assert.equal(view.employee().props.value, 'all');
-  const employeeOptions = elements(view.employee()).filter(node => node.type === 'option' && node.props.value !== 'all');
-  assert.equal(new Set(employeeOptions.map(node => node.props.value)).size, employeeOptions.length, 'Directory and task participants must not duplicate employee options');
-  assert.deepEqual(employeeOptions.map(text), ['Account Manager', 'Administrator', 'Alia Designer', 'Basma Designer', 'Former Employee']);
+  assert.deepEqual(view.employee().props.value, []);
+  const employeeOptions = view.employee().props.options;
+  assert.equal(new Set(employeeOptions.map(node => node.value)).size, employeeOptions.length, 'Directory and task participants must not duplicate employee options');
+  assert.deepEqual(employeeOptions.map(option => option.label), ['Account Manager', 'Administrator', 'Alia Designer', 'Basma Designer', 'Former Employee']);
   assert.deepEqual(view.ids(), [101, 102, 103, 104, 105, 108, 109, 110, 111]);
   view.change('Filter tasks by employee', '3');
-  assert.equal(view.employee().props.value, '3');
+  assert.deepEqual(view.employee().props.value, ['3']);
   assert.deepEqual(view.ids(), [101, 102, 104, 105, 111]);
   assert.equal(view.count(), 5);
   assert.equal(view.field('Assignment day').props.value, '2027-01-02', 'Employee filtering preserves today as the default');
   view.refresh();
-  assert.equal(view.employee().props.value, '3', 'A refreshed API result must preserve the selection');
+  assert.deepEqual(view.employee().props.value, ['3'], 'A refreshed API result must preserve the selection');
   assert.deepEqual(view.ids(), [101, 102, 104, 105, 111]);
   view.change('Filter tasks by employee', '4');
   assert.deepEqual(view.ids(), [102, 103, 109]);
@@ -196,7 +196,7 @@ test('account-manager employee filtering stays inside their authorized assignmen
 
 test('historical employees remain filterable when no longer in the assignable employee directory', () => {
   const view = harness();
-  const option = elements(view.employee()).find(node => node.type === 'option' && String(node.props.value) === '5');
+  const option = view.employee().props.options.find(option => option.value === '5');
   assert.ok(option, 'Existing authorized tasks supply historical employee names');
   view.change('Filter tasks by employee', '5');
   assert.deepEqual(view.ids(), [108]);
@@ -210,7 +210,7 @@ test('monthly workspace employee filter composes with task kind and review stage
   assert.equal(view.count(), 6);
   view.change('Task type', 'plans');
   assert.deepEqual(view.ids(), [105, 102]);
-  view.click('Awaiting approvals');
+  view.change('Task status', 'review');
   assert.deepEqual(view.ids(), [105]);
   assert.equal(view.count(), 1);
   view.change('Task type', 'all');
@@ -251,4 +251,32 @@ test('monthly plan calendar receives only the selected employee’s authorized t
   assert.deepEqual(view.ids(), [102]);
   view.change('Filter tasks by employee', '3');
   assert.deepEqual(calendar().props.tasks.map(task => task.id), [102, 105]);
+});
+
+
+test('multiple employees, statuses and types use OR within a filter and AND across filters without duplicate tasks',()=>{
+  const view=harness();
+  view.change('Filter tasks by employee',['3','4']);
+  assert.deepEqual(view.ids(),[101,102,103,104,105,109,111]);
+  assert.equal(view.count(),7,'A shared task appears once');
+  view.change('Task status',['assigned','submitted']);
+  assert.deepEqual(view.ids(),[101,102,103,109,111]);
+  view.change('Task type',['regular','plans']);
+  assert.equal(view.count(),5);
+  view.refresh();
+  assert.deepEqual(view.employee().props.value,['3','4']);
+  assert.equal(view.count(),5);
+  view.change('Filter tasks by employee',[]);
+  view.change('Task status',[]);
+  view.change('Task type',[]);
+  assert.equal(view.count(),9);
+});
+
+test('multiple employees in AM view cannot bypass ownership or expose other managers tasks',()=>{
+  const view=harness('account_manager');
+  view.change('Filter tasks by employee',['3','4']);
+  assert.deepEqual(view.ids(),[101,102,104,111]);
+  view.change('Task status',['assigned','review']);
+  view.click('Assigned to me');
+  assert.deepEqual(view.ids(),[111]);
 });

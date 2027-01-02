@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { AttendanceRecord, AttendanceStatus, Employee, HrPolicy, HrState, PayrollAdjustment } from "../types";
+import { matchesFilter } from "../lib/filters";
+import { MultiSelectFilter } from "./MultiSelectFilter";
 
 export type HrMutation = (body: Record<string, unknown>) => Promise<HrState>;
 
@@ -185,8 +187,8 @@ const blankAdjustment: AdjustmentDraft = { employeeId: 0, type: "bonus", label: 
 
 export function AttendancePanel({ isAdmin, state, mutate, busy, onMonthChange, onStateChange, showToast }: { isAdmin?:boolean; state: HrState; mutate: HrMutation; busy: boolean; onMonthChange: (month: string) => Promise<void>; onStateChange: (state: HrState) => void; showToast: (message: string) => void }) {
   const [tab, setTab] = useState<"attendance" | "payroll" | "adjustments">("attendance");
-  const [employeeFilter, setEmployeeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [employeeFilter, setEmployeeFilter] = useState<string[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [editingAttendance, setEditingAttendance] = useState<AttendanceRecord | null>(null);
   const [attendanceDraft, setAttendanceDraft] = useState<AttendanceDraft | null>(null);
@@ -200,8 +202,8 @@ export function AttendancePanel({ isAdmin, state, mutate, busy, onMonthChange, o
   const fileInput = useRef<HTMLInputElement>(null);
 
   const filteredAttendance = useMemo(() => state.attendance.filter((record) =>
-    (employeeFilter === "all" || record.employeeId === Number(employeeFilter)) &&
-    (statusFilter === "all" || record.status === statusFilter)), [employeeFilter, state.attendance, statusFilter]);
+    matchesFilter(employeeFilter, record.employeeId) &&
+    matchesFilter(statusFilter, record.status)), [employeeFilter, state.attendance, statusFilter]);
 
   const totals = useMemo(() => ({
     lateMinutes: state.attendance.reduce((sum, record) => sum + record.lateMinutes, 0),
@@ -302,8 +304,8 @@ export function AttendancePanel({ isAdmin, state, mutate, busy, onMonthChange, o
 
       {tab === "attendance" && <>
         <div className="filters-row">
-          <select value={employeeFilter} onChange={(event) => setEmployeeFilter(event.target.value)}><option value="all">All employees</option>{state.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select>
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option>{attendanceStatusOptions.map((status) => <option key={status} value={status}>{readableStatus(status)}</option>)}</select>
+          <MultiSelectFilter label="Employee" ariaLabel="Filter attendance by employee" value={employeeFilter} onChange={setEmployeeFilter} allLabel="All employees" options={state.employees.map(employee => ({value: String(employee.id), label: employee.name}))} />
+          <MultiSelectFilter label="Status" ariaLabel="Filter attendance by status" value={statusFilter} onChange={setStatusFilter} allLabel="All statuses" options={attendanceStatusOptions.map(status => ({value: status, label: readableStatus(status)}))} />
           <div className="toolbar-spacer" /><span className="record-count">{filteredAttendance.length} attendance records in this view</span>
         </div>
         {filteredAttendance.length ? <div className="table-scroll"><table className="data-table attendance-table"><thead><tr><th>Date</th><th>Employee</th><th>First in</th><th>Last out</th><th>Status</th><th>Late / early</th><th>Overtime</th><th>Payroll impact</th><th>Review</th></tr></thead><tbody>{filteredAttendance.map((record) => <tr key={record.id}>

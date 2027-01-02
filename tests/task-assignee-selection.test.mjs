@@ -15,7 +15,7 @@ await build({
       : `export const useState = initial => globalThis.taskSelectionHooks.useState(initial);
          export const useMemo = callback => callback();
          export const useRef = initial => ({current:initial});
-         export const useEffect = () => {};
+         export const useEffect = () => {}; export const useLayoutEffect = () => {};
          export const useId = () => 'fixture';`}));
   }}],
 });

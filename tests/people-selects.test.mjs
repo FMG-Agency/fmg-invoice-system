@@ -9,7 +9,7 @@ await build({
   outfile: 'work/people-selects-test.mjs', bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic',
   plugins: [{name: 'people-selection-hooks', setup(builder) {
     builder.onLoad({filter: /ClientPortalPanel\.tsx$/}, async ({path}) => ({contents: `${await readFile(path, 'utf8')}\nexport {PlanningForm};`, loader: 'tsx'}));
-    builder.onResolve({filter: /^react$|\.module\.css$|^next\/image$|^\.\/(TasksPanel|ProductArrivals|NotificationCenter|RequestLimitsPanel)$/}, ({path}) => ({path, namespace: 'people-selection-fixture'}));
+    builder.onResolve({filter: /^react$|\.module\.css$|^next\/image$|^\.\/(TasksPanel|ProductArrivals|NotificationCenter|RequestLimitsPanel|MultiSelectFilter)$/}, ({path}) => ({path, namespace: 'people-selection-fixture'}));
     builder.onLoad({filter: /.*/, namespace: 'people-selection-fixture'}, ({path}) => ({contents:
       path.endsWith('.css') ? 'export default {};' : path === 'next/image' ? 'export default function Image(){return null;}' : path !== 'react' ? `export const ${path === './TasksPanel' ? 'TaskWorkspace' : path.slice(2)} = () => null;` : `
         export const Fragment = Symbol.for('react.fragment');

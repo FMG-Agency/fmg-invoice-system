@@ -36,6 +36,8 @@ import styles from "./WorkOrderPanel.module.css";
 import { cairoToday, canSetWorkOrderDate, WORK_ORDER_DATE_ERROR } from "../lib/work-order-dates";
 import { draftDetailLines, prepareWorkOrderDraft } from "../lib/work-order-draft";
 import { useWorkspaceActive } from "./WorkspacePane";
+import { MultiSelectFilter } from "./MultiSelectFilter";
+import { matchesFilter } from "../lib/filters";
 
 type AccountDraft = {
   documentType: "media_guide";
@@ -556,7 +558,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [completing, setCompleting] = useState<ProductionWorkOrder | null>(null);
   const [adminEditing, setAdminEditing] = useState<ProductionWorkOrder | null>(null);
   const [previewOrder, setPreviewOrder] = useState<ProductionWorkOrder | null>(null);
-  const [filter, setFilter] = useState<"all" | ProductionWorkOrder["status"]>("all");
+  const [filter, setFilter] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -618,7 +620,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const visibleOrders = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const matches = state.orders.filter((order) => {
-      if (filter !== "all" && order.status !== filter) return false;
+      if (!matchesFilter(filter, order.status)) return false;
       if (dateFrom && order.workDate < dateFrom) return false;
       if (dateTo && order.workDate > dateTo) return false;
       if (!query) return true;
@@ -667,7 +669,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       await mutate({ action: "create", data: prepareWorkOrderDraft(accountDraft) });
       setAccountDraft(blankAccountDraft());
       setCreateOpen(false);
-      setFilter("all");
+      setFilter([]);
       showToast("Work order saved. Complete the shoot resources when ready.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not submit the work order.");
@@ -689,7 +691,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
       await mutate({ action: "complete", id: completing.id, data: productionDraft });
       setCompleting(null);
       setProductionDraft(blankProductionDraft());
-      setFilter("final_approved");
+      setFilter(["final_approved"]);
       showToast(completing.draftInvoiceId ? "Work order ready. Its linked invoice remains available." : "Work order ready. Convert to invoice or link an existing invoice when needed.");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not approve the production details.");
@@ -828,11 +830,10 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
     {state.role === "viewer" && <div className={styles.roleWarning}><LockKeyhole size={21} /><div><strong>Production role is not configured</strong><p>Ask the administrator to set this account&apos;s role to Account Manager.</p></div></div>}
 
     <section className={styles.inboxPanel}>
-      <div className={styles.inboxHeading}><div><span>PRODUCTION PIPELINE</span><h2>Media Guide work orders</h2><p>Account Manager · scope, references, resources and completion</p></div><div className={styles.filters}>
-        <button className={filter === "all" ? styles.active : ""} onClick={() => setFilter("all")}>All <span>{state.orders.length}</span></button>
-        <button className={filter === "pending_production" ? styles.active : ""} onClick={() => setFilter("pending_production")}>To complete <span>{state.pendingProductionCount}</span></button>
-        <button className={filter === "final_approved" ? styles.active : ""} onClick={() => setFilter("final_approved")}>Final <span>{state.finalApprovedCount}</span></button>
-      </div></div>
+      <div className={styles.inboxHeading}><div><span>PRODUCTION PIPELINE</span><h2>Media Guide work orders</h2><p>Account Manager · scope, references, resources and completion</p></div><MultiSelectFilter label="Stage" ariaLabel="Filter work orders by stage" value={filter} onChange={setFilter} allLabel={`All stages - ${state.orders.length}`} options={[
+        {value: "pending_production", label: `To complete - ${state.pendingProductionCount}`},
+        {value: "final_approved", label: `Final - ${state.finalApprovedCount}`},
+      ]} /></div>
 
       <div className={styles.orderToolbar}>
         <label className={styles.orderSearch}><Search size={16} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by client, order code, bundle, or manager…" aria-label="Search work orders" />{searchQuery && <button type="button" onClick={() => setSearchQuery("")} aria-label="Clear work-order search"><X size={14} /></button>}</label>

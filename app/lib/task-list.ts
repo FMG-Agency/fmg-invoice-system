@@ -1,14 +1,16 @@
 import type { AgencyTask, TasksState } from "../types";
+import { matchesFilter } from "./filters";
 
 export type TaskListScope = "mine" | "created" | "all";
 export type TaskListStatus = "all" | "assigned" | "review" | "submitted" | "account_review" | "admin_review";
 export type TaskListOptions = {
   userId: number;
   scope: TaskListScope;
-  status: TaskListStatus;
-  kind: "all" | "regular" | "plans";
+  status: TaskListStatus | readonly TaskListStatus[];
+  kind: "all" | "regular" | "plans" | readonly ("regular" | "plans")[];
   order: "asc" | "desc";
   date?: { month: string; day: string };
+  personalStatus?: boolean;
 };
 
 export function defaultTaskListScope(role: TasksState["role"]): TaskListScope {
@@ -64,15 +66,17 @@ function matchesStatus(task: AgencyTask, status: TaskListStatus): boolean {
 /** Filters the already-authorized API result; ownership and status stay separate. */
 export function selectTaskList(tasks: readonly AgencyTask[], options: TaskListOptions): AgencyTask[] {
   const { userId, scope, status, kind, order, date } = options;
+  const statuses = typeof status === "string" ? [status] : status;
+  const kinds = typeof kind === "string" ? (kind === "all" ? [] : [kind]) : kind;
   return tasks.filter((task) => {
     if (scope === "mine" && !task.assignedUsers.some((assignee) => assignee.id === userId)) return false;
     if (scope === "created" && task.createdByUserId !== userId) return false;
-    if (kind === "plans" && !task.planTask || kind === "regular" && task.planTask) return false;
+    if (!matchesFilter(kinds, task.planTask ? "plans" : "regular")) return false;
     if (date && (date.month || date.day)) {
       const assignedDate = taskAssignmentDate(task.createdAt);
       if (!assignedDate || date.month && !assignedDate.startsWith(`${date.month}-`) || date.day && assignedDate !== date.day) return false;
     }
-    return matchesStatus(scope === "mine" ? personalTask(task, userId) : task, status);
+    return statuses.length === 0 || statuses.some(value => matchesStatus(scope === "mine" || options.personalStatus ? personalTask(task, userId) : task, value));
   }).sort((a, b) => {
     const comparison = (creationTime(a.createdAt) || 0) - (creationTime(b.createdAt) || 0) || a.id - b.id;
     return order === "desc" ? -comparison : comparison;

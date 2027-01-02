@@ -16,7 +16,6 @@ import {
   Send,
   Trash2,
   UserRound,
-  UsersRound,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -24,6 +23,8 @@ import type { ClientPortalState, AgencyTask, TaskGridCell, TaskReference, TasksS
 import { emptyTaskTiming, parseTaskTiming, type TaskTiming } from "../lib/task-timing";
 import { cairoTaskToday, defaultTaskListScope, personalTask, selectTaskList, type TaskListScope, type TaskListStatus } from "../lib/task-list";
 import { TaskTimingFields } from "./TaskTimingFields";
+import { MultiSelectFilter } from "./MultiSelectFilter";
+import { matchesAnyFilter } from "../lib/filters";
 import styles from "./TasksPanel.module.css";
 
 const emptyState: TasksState = {
@@ -150,10 +151,10 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
   const [saving, setSaving] = useState(false);
   const [timingBusy, setTimingBusy] = useState(false);
   const [editing,setEditing]=useState<AgencyTask|null>(null);
-  const [kindFilter,setKindFilter]=useState<"all"|"regular"|"plans">("all");
+  const [kindFilter,setKindFilter]=useState<("regular"|"plans")[]>([]);
   const [sortDirection,setSortDirection]=useState<"asc"|"desc">(listView?"asc":"desc");
   const [listScope,setListScope]=useState<TaskListScope|null>(null);
-  const [listStatus,setListStatus]=useState<TaskListStatus>("all");
+  const [listStatus,setListStatus]=useState<TaskListStatus[]>([]);
   // A null selection follows today's Cairo date, including after midnight polling.
   // Explicit historical filters stay in place until the user chooses Today.
   const [listPeriod,setListPeriod]=useState<{month:string;day:string}|null>(null);
@@ -170,18 +171,18 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
   const [createOpen, setCreateOpen] = useState(Boolean(plan));
   const [draft, setDraft] = useState<TaskDraft>(()=>plan?{...blankDraft(),title:plan.title,startAt:plan.startAt,deadlineAt:plan.deadlineAt,assignedUserId:plan.designerId}:blankDraft());
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
-  const [scope, setScope] = useState<"all" | "mine" | "created" | "submitted" | "review" | "assigned" | "account_review" | "admin_review">(month?"all":"mine");
+  const [scope, setScope] = useState<TaskListScope>(month?"all":"mine");
   const [dailyDate, setDailyDate] = useState(() => {
     const parts = cairoLocalParts();
     return `${parts.year}-${parts.month}-${parts.day}`;
   });
-  const [dailyEmployee, setDailyEmployee] = useState("all");
+  const [dailyEmployee, setDailyEmployee] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState<AgencyTask | null>(null);
   const [submissionMethod, setSubmissionMethod] = useState("link");
   const [submissionPart, setSubmissionPart] = useState("");
   const [submissionNotes, setSubmissionNotes] = useState("");
   const [submissionUrl, setSubmissionUrl] = useState("");
-  const [employeeFilter, setEmployeeFilter] = useState("all");
+  const [employeeFilter, setEmployeeFilter] = useState<string[]>([]);
   const canFilterEmployees = state.role === "administrator" || state.role === "account_manager";
   const employeeOptions = useMemo(() => {
     const people = new Map<number, {id: number; displayName: string}>();
@@ -191,7 +192,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     }));
     return [...people.values()].sort((a, b) => a.displayName.localeCompare(b.displayName) || a.id - b.id);
   }, [state.assignees, state.tasks]);
-  const employeeTasks = useMemo(() => !canFilterEmployees || employeeFilter === "all" ? state.tasks : state.tasks.filter(task => task.assignedUsers.some(person => person.id === Number(employeeFilter))), [state.tasks, canFilterEmployees, employeeFilter]);
+  const employeeTasks = useMemo(() => !canFilterEmployees ? state.tasks : state.tasks.filter(task => matchesAnyFilter(employeeFilter, task.assignedUsers.map(person => person.id))), [state.tasks, canFilterEmployees, employeeFilter]);
 
   async function refresh(showError = true) {
     try {
@@ -300,22 +301,12 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     };
   }, [state,employeeTasks,listView,ownerScope,ownedTasks]);
 
-  const filteredTasks = useMemo(() => listView ? selectTaskList(dateTasks,{userId:state.userId,scope:ownerScope,status:listStatus,kind:kindFilter,order:sortDirection}) : employeeTasks.filter((task) => {
-    if(kindFilter==="plans"&&!task.planTask||kindFilter==="regular"&&task.planTask)return false;
-    if(scope==="assigned")return task.status==="assigned";
-    if(scope==="account_review")return task.status==="review"&&!task.creatorApproval;
-    if(scope==="admin_review")return task.status==="review"&&Boolean(task.creatorApproval);
-    if (scope === "review") return task.status==="review";
-    if (scope === "mine") return task.assignedUsers.some(a => a.id === state.userId);
-    if (scope === "created") return task.createdByUserId === state.userId;
-    if (scope === "submitted") return (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted";
-    return true;
-  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope,state,employeeTasks,kindFilter,sortDirection,listView,ownerScope,listStatus,dateTasks]);
+  const filteredTasks = useMemo(() => selectTaskList(dateTasks,{userId:state.userId,scope:listView?ownerScope:scope,status:listStatus,kind:kindFilter,order:sortDirection,personalStatus:!listView && state.role==="member"}), [scope,state.userId,state.role,kindFilter,sortDirection,listView,ownerScope,listStatus,dateTasks]);
 
-  const dailyTasks = useMemo(() => state.tasks.filter((task) => taskTouchesDate(task, dailyDate) && (dailyEmployee === "all" || task.assignedUsers.some(a => a.id === Number(dailyEmployee)))).map(task => dailyEmployee === "all" ? task : personalTask(task, Number(dailyEmployee))), [dailyDate, dailyEmployee, state.tasks]);
+  const dailyTasks = useMemo(() => state.tasks.filter((task) => taskTouchesDate(task, dailyDate) && matchesAnyFilter(dailyEmployee, task.assignedUsers.map(person => person.id))).map(task => dailyEmployee.length === 1 ? personalTask(task, Number(dailyEmployee[0])) : task), [dailyDate, dailyEmployee, state.tasks]);
   const dailyGroups = useMemo(() => {
     const groups = new Map<number, { name: string; role: string; tasks: AgencyTask[] }>();
-    dailyTasks.forEach((task) => task.assignedUsers.filter(a => dailyEmployee === "all" || a.id === Number(dailyEmployee)).forEach((assignee) => {
+    dailyTasks.forEach((task) => task.assignedUsers.filter(a => matchesAnyFilter(dailyEmployee, [a.id])).forEach((assignee) => {
       const group = groups.get(assignee.id) ?? { name: assignee.displayName, role: assignee.roleLabel, tasks: [] };
       group.tasks.push(personalTask(task, assignee.id));
       groups.set(assignee.id, group);
@@ -356,7 +347,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     </section>}
 
     {!month && !listView && state.canViewDaily && <section className={styles.dailyPanel}>
-      <header><div><span>DAILY DELIVERY BOARD</span><h2>Who is working on what?</h2><p>The date starts on today in Cairo. Multi-day tasks stay visible on every active day.</p></div><div className={styles.dailyFilters}><label><CalendarDays size={15} /><span>Day</span><input type="date" value={dailyDate} onChange={(event) => setDailyDate(event.target.value)} /></label><label><UsersRound size={15} /><span>Employee</span><select value={dailyEmployee} onChange={(event) => setDailyEmployee(event.target.value)}><option value="all">All team members</option>{state.assignees.map((assignee) => <option key={assignee.id} value={assignee.id}>{assignee.displayName}</option>)}</select></label></div></header>
+      <header><div><span>DAILY DELIVERY BOARD</span><h2>Who is working on what?</h2><p>The date starts on today in Cairo. Multi-day tasks stay visible on every active day.</p></div><div className={styles.dailyFilters}><label><CalendarDays size={15} /><span>Day</span><input type="date" value={dailyDate} onChange={(event) => setDailyDate(event.target.value)} /></label><MultiSelectFilter label="Employee" ariaLabel="Daily employees" value={dailyEmployee} onChange={setDailyEmployee} allLabel="All team members" options={employeeOptions.map(person=>({value:String(person.id),label:person.displayName}))}/></div></header>
       <div className={styles.dailySummary}><span><strong>{dailyTasks.length}</strong> tasks</span><span><strong>{dailyTasks.filter((task) => task.status === "submitted").length}</strong> submitted</span><span><strong>{dailyTasks.filter((task) => task.status === "assigned").length}</strong> not submitted</span><span><strong>{dailyTasks.filter((task) => task.liveLateMinutes > 0 && task.status === "assigned").length}</strong> overdue</span></div>
       {dailyGroups.length ? <div className={styles.dailyGroups}>{dailyGroups.map(([userId, group]) => <article key={userId} className={styles.dailyPerson}>
         <header><span className={styles.personAvatar}>{group.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><div><h3>{group.name}</h3><p>{group.role}</p></div><strong>{group.tasks.filter((task) => task.status === "submitted").length}/{group.tasks.length} delivered</strong></header>
@@ -373,9 +364,6 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
         <button className={scope === "mine" ? styles.activeFilter : ""} onClick={() => setScope("mine")}>Assigned to me <span>{employeeTasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId)).length}</span></button>
         {state.canCreate && <button className={scope === "created" ? styles.activeFilter : ""} onClick={() => setScope("created")}>Created by me <span>{employeeTasks.filter((task) => task.createdByUserId === state.userId).length}</span></button>}
         {(month || state.canViewDaily) && <button className={scope === "all" ? styles.activeFilter : ""} onClick={() => setScope("all")}>All <span>{employeeTasks.length}</span></button>}
-        <button className={scope==="assigned"?styles.activeFilter:""} onClick={()=>setScope("assigned")}>In progress</button><button className={scope==="account_review"?styles.activeFilter:""} onClick={()=>setScope("account_review")}>1 · Account Manager review</button><button className={scope==="admin_review"?styles.activeFilter:""} onClick={()=>setScope("admin_review")}>2 · Administrator review</button>
-        <button className={scope === "review" ? styles.activeFilter : ""} onClick={()=>setScope("review")}>Awaiting approvals <span>{employeeTasks.filter(task=>task.status==="review").length}</span></button>
-        <button className={scope === "submitted" ? styles.activeFilter : ""} onClick={() => setScope("submitted")}>Submitted <span>{employeeTasks.filter((task) => (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted").length}</span></button>
       </div>}</header>
 
       {listView&&<div className={styles.assignmentDates} role="group" aria-label="Assignment date filters">
@@ -385,9 +373,10 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
         <button type="button" aria-pressed={listDay===today} onClick={()=>setListPeriod(null)}>Today</button>
       </div>}
       <div className={`${styles.dailyFilters} ${styles.listFilters}`} data-auto-reload-safe-input="true">
-        {canFilterEmployees && <label><UsersRound size={15}/><span>Employee</span><select aria-label="Filter tasks by employee" value={employeeFilter} onChange={event=>setEmployeeFilter(event.currentTarget.value)}><option value="all">All employees</option>{employeeOptions.map(person=><option key={person.id} value={person.id}>{person.displayName}</option>)}</select></label>}
-        {listView&&<label>Status<select aria-label="Task status" value={listStatus} onChange={e=>setListStatus(e.target.value as TaskListStatus)}><option value="all">All statuses</option><option value="assigned">In progress</option><option value="review">Awaiting approvals</option><option value="account_review">1 · Account Manager review</option><option value="admin_review">2 · Administrator review</option><option value="submitted">Completed / delivered</option></select></label>}
-        <label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value as typeof kindFilter)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value as typeof sortDirection)}><option value="asc">Oldest first</option><option value="desc">Newest first</option></select></label><span className={listView?styles.listCount:undefined}><strong>{filteredTasks.length}</strong> tasks shown{listView?(listDay?" · selected day":" · selected month"):""}</span>
+        {canFilterEmployees && <MultiSelectFilter label="Employee" ariaLabel="Filter tasks by employee" value={employeeFilter} onChange={setEmployeeFilter} allLabel="All employees" options={employeeOptions.map(person=>({value:String(person.id),label:person.displayName}))}/>}
+        <MultiSelectFilter label="Status" ariaLabel="Task status" value={listStatus} onChange={values=>setListStatus(values as TaskListStatus[])} allLabel="All statuses" options={[{value:"assigned",label:"In progress"},{value:"review",label:"Awaiting approvals"},{value:"account_review",label:"1 · Account Manager review"},{value:"admin_review",label:"2 · Administrator review"},{value:"submitted",label:"Completed / delivered"}]}/>
+        <MultiSelectFilter label="Task type" value={kindFilter} onChange={values=>setKindFilter(values as ("regular"|"plans")[])} allLabel="All tasks" options={[{value:"regular",label:"Regular tasks"},{value:"plans",label:"Monthly plan tasks"}]}/>
+        <label>Order<select value={sortDirection} onChange={event=>setSortDirection(event.currentTarget.value as "asc"|"desc")}><option value="asc">Oldest first</option><option value="desc">Newest first</option></select></label><span className={listView?styles.listCount:undefined}><strong>{filteredTasks.length}</strong> tasks shown{listView?(listDay?" · selected day":" · selected month"):""}</span>
       </div>
       {loading ? <div className={styles.loading}><LoaderCircle size={28} /><strong>Loading tasks…</strong></div> : filteredTasks.length ? <div className={styles.taskList}>{filteredTasks.map((task,index) => {
         const open = expanded.has(task.id);

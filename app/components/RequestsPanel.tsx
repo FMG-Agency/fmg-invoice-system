@@ -1,6 +1,8 @@
 "use client";
 import {RequestLimitsPanel} from "./RequestLimitsPanel";
 import {requestAllowance} from "../lib/request-limit-policy";
+import { matchesFilter } from "../lib/filters";
+import { MultiSelectFilter } from "./MultiSelectFilter";
 
 import {
   AlarmClock,
@@ -185,7 +187,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
   const [reviewing, setReviewing] = useState<EmployeeRequest | null>(null);
   const [decisionNote, setDecisionNote] = useState("");
   const [reviewLeavePaid, setReviewLeavePaid] = useState(true);
-  const [employeeFilter,setEmployeeFilter]=useState("");
+  const [employeeFilter,setEmployeeFilter]=useState<string[]>([]);
   const [monthFilter,setMonthFilter]=useState("");
   const [applyMonth,setApplyMonth]=useState(today().slice(0,7));
   const [editingRequest,setEditingRequest]=useState<EmployeeRequest|null>(null);
@@ -292,7 +294,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
   }
 
   const visibleRequests = useMemo(() => state.requests.filter((request) => {
-    if(employeeFilter && request.employeeId!==Number(employeeFilter)) return false;
+    if(!matchesFilter(employeeFilter, request.employeeId)) return false;
     if(monthFilter && !(request.type==="friday_exchange"?[request.dateFrom,request.dateTo].some(d=>d.startsWith(monthFilter)):request.dateFrom.slice(0,7)<=monthFilter && request.dateTo.slice(0,7)>=monthFilter)) return false;
     if (filter === "mine") return state.employeeId !== null && request.employeeId === state.employeeId;
     if (filter === "review") return request.status === "pending" && (request.canReview || state.isAdmin || request.assignedReviewerId === state.userId);
@@ -321,7 +323,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
     {!loading && !canCreate && <section className="request-link-warning"><ShieldAlert size={20} /><div><strong>Your account is not linked to an employee profile.</strong><p>An administrator can link it from Users & Access. Requests follow their assigned approval policy. Only administrators can edit requests.</p></div></section>}
 
     <section className="panel data-panel requests-panel">
-      <div className="request-organizer"><label className="field"><span>Employee</span><select value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">All employees</option>{Array.from(new Map(state.requests.map(r=>[r.employeeId,r.employeeName]))).sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><label className="field"><span>Month</span><input type="month" value={monthFilter} onChange={e=>setMonthFilter(e.target.value)}/></label><span>{visibleRequests.length} requests</span>{state.isAdmin&&<div className="request-apply"><label className="field"><span>Uploaded sheet month</span><input type="month" value={applyMonth} onChange={e=>setApplyMonth(e.target.value)}/></label><button className="primary-button" disabled={saving||!applyMonth} onClick={()=>void mutate({action:"apply",month:applyMonth},"Approved requests applied. Reopen Attendance or export the updated sheet.")}>Apply approved requests to sheet</button></div>}</div>
+      <div className="request-organizer"><MultiSelectFilter className="field" label="Employee" ariaLabel="Filter requests by employee" value={employeeFilter} onChange={setEmployeeFilter} allLabel="All employees" options={Array.from(new Map(state.requests.map(r=>[r.employeeId,r.employeeName]))).sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>({value:String(id),label:name}))} /><label className="field"><span>Month</span><input type="month" value={monthFilter} onChange={e=>setMonthFilter(e.target.value)}/></label><span>{visibleRequests.length} requests</span>{state.isAdmin&&<div className="request-apply"><label className="field"><span>Uploaded sheet month</span><input type="month" value={applyMonth} onChange={e=>setApplyMonth(e.target.value)}/></label><button className="primary-button" disabled={saving||!applyMonth} onClick={()=>void mutate({action:"apply",month:applyMonth},"Approved requests applied. Reopen Attendance or export the updated sheet.")}>Apply approved requests to sheet</button></div>}</div>
       <div className="data-tabs request-tabs">
         <button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All <span>{state.requests.length}</span></button>
         {state.employeeId && <button className={filter === "mine" ? "active" : ""} onClick={() => setFilter("mine")}>My requests <span>{state.requests.filter((request) => request.employeeId === state.employeeId).length}</span></button>}

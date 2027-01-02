@@ -21,6 +21,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { ProductionCrewCategory, ProductionCrewMember, ProductionState } from "../types";
 import { ProductionResources, ResourcePhoto } from "./ProductionResources";
 import styles from "./ProductionDirectoryPanel.module.css";
+import { MultiSelectFilter } from "./MultiSelectFilter";
+import { matchesFilter } from "../lib/filters";
 
 type CrewDraft = Pick<ProductionCrewMember, "modelGroup" | "category" | "name" | "phone" | "profileUrl" | "modelNationality" | "hourlyRate" | "dailyRate" | "notes" | "active">;
 type DirectoryFilter = "location" | ProductionCrewCategory;
@@ -99,7 +101,7 @@ export function ProductionDirectoryPanel({ showToast, onOpenAccount }: { showToa
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState<DirectoryFilter>("model");
-  const [modelGroup, setModelGroup] = useState<"all" | ProductionCrewMember["modelGroup"]>("all");
+  const [modelGroups, setModelGroups] = useState<string[]>([]);
   const [historyMember, setHistoryMember] = useState<ProductionCrewMember | null>(null);
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -124,12 +126,12 @@ export function ProductionDirectoryPanel({ showToast, onOpenAccount }: { showToa
     const query = search.trim().toLowerCase();
     return state.crew.filter((member) => {
       if (member.category !== filter) return false;
-      if (filter === "model" && modelGroup !== "all" && member.modelGroup !== modelGroup) return false;
+      if (filter === "model" && !matchesFilter(modelGroups, member.modelGroup)) return false;
       if (!query) return true;
       return [member.name, member.phone, member.notes, categoryDetails[member.category].label,
         member.modelNationality ? modelNationalityLabel(member.modelNationality) : ""].some((value) => value.toLowerCase().includes(query));
     });
-  }, [filter, modelGroup, search, state.crew]);
+  }, [filter, modelGroups, search, state.crew]);
 
   async function mutate(body: Record<string, unknown>, successMessage: string) {
     setSaving(true);
@@ -150,7 +152,8 @@ export function ProductionDirectoryPanel({ showToast, onOpenAccount }: { showToa
 
   function openNewCrew() {
     setEditingId(null);
-    setCrewDraft({ ...blankCrew, category: filter === "location" ? "model" : filter, modelNationality: modelGroup === "foreign" ? "foreign" : "egyptian", modelGroup: modelGroup === "all" ? "egyptian" : modelGroup });
+    const modelGroup = modelGroups.length === 1 ? modelGroups[0] as ProductionCrewMember["modelGroup"] : "egyptian";
+    setCrewDraft({ ...blankCrew, category: filter === "location" ? "model" : filter, modelNationality: modelGroup === "foreign" ? "foreign" : "egyptian", modelGroup });
   }
 
   function openCrew(member: ProductionCrewMember) {
@@ -228,7 +231,7 @@ export function ProductionDirectoryPanel({ showToast, onOpenAccount }: { showToa
         {counts.map(({ category, total }) => <button key={category} type="button" className={filter === category ? styles.active : ""} onClick={() => setFilter(category)}>{categoryDetails[category].plural} <span>{total}</span></button>)}
       </nav>
 
-      {filter === "model" && <nav className={styles.filters} aria-label="Model groups">{(["all", "stories", "egyptian", "foreign", "influencers", "ugc"] as const).map(group => <button key={group} className={modelGroup === group ? styles.active : ""} onClick={() => setModelGroup(group)}>{group === "all" ? "All models" : group === "influencers" ? "Influencers" : group === "ugc" ? "UGC" : group === "stories" ? "Stories" : group === "egyptian" ? "Egyptian" : "Foreign"} <span>{state.crew.filter(member => member.category === "model" && (group === "all" || member.modelGroup === group)).length}</span></button>)}</nav>}
+      {filter === "model" && <div className={styles.modelGroupFilter}><MultiSelectFilter label="Model groups" ariaLabel="Filter model groups" value={modelGroups} onChange={setModelGroups} allLabel={`All models - ${state.crew.filter(member => member.category === "model").length}`} options={(["stories", "egyptian", "foreign", "influencers", "ugc"] as const).map(group => ({value: group, label: `${group === "influencers" ? "Influencers" : group === "ugc" ? "UGC" : group === "stories" ? "Stories" : group === "egyptian" ? "Egyptian" : "Foreign"} - ${state.crew.filter(member => member.category === "model" && member.modelGroup === group).length}`}))} /></div>}
       {filter === "location" ? <ProductionResources search={search} orders={state.orders} canManage={state.canManageDirectory} showToast={showToast} /> : filteredCrew.length ? <div className={styles.crewGrid}>{filteredCrew.map((member) => {
         const details = categoryDetails[member.category];
         const Icon = details.icon;
