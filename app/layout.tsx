@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { HorizontalScrollControl } from "./components/HorizontalScrollControl";
 import { AutoReload } from "./components/AutoReload";
+import { SelectSearch } from "./components/SelectSearch";
 import "./globals.css";
 import "./home.css";
 
@@ -39,5 +40,5 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en"><body>{children}<HorizontalScrollControl /><AutoReload /></body></html>;
+  return <html lang="en"><body>{children}<HorizontalScrollControl /><SelectSearch /><AutoReload /></body></html>;
 }

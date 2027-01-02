@@ -1,8 +1,9 @@
 "use client";
 
 import { ChevronDown, Check, Search, X } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { toggleFilterValue } from "../lib/filters";
+import { matchesOptionSearch } from "../lib/select-search";
 import styles from "./MultiSelectFilter.module.css";
 
 export type FilterOption = { value: string; label: string; disabled?: boolean };
@@ -23,6 +24,7 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const focusSearchFromKey = useRef(false);
   const selection = useRef(value);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -34,7 +36,26 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
   }
   const selectedLabels = value.map(item => options.find(option => option.value === item)?.label ?? item);
   const summary = value.length ? selectedLabels[0] : allLabel;
-  const visible = options.filter(option => option.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const visible = options.filter(option => matchesOptionSearch(option.label, query));
+
+  function searchFromKeyboard(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (disabled || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing || event.target === search.current) return;
+    const fromTrigger = event.target === trigger.current;
+    if (!open && !fromTrigger) return;
+    const printable = event.key.length === 1 && event.key !== " ";
+    const backspace = open && event.key === "Backspace";
+    const arrow = fromTrigger && (event.key === "ArrowDown" || event.key === "ArrowUp");
+    if (!printable && !backspace && !arrow) return;
+    event.preventDefault();
+    event.stopPropagation();
+    focusSearchFromKey.current = true;
+    if (printable) setQuery(current => (open ? current : "") + event.key);
+    else if (backspace) setQuery(current => Array.from(current).slice(0, -1).join(""));
+    else if (!open) setQuery("");
+    setOpen(true);
+    // When already open, focus also works if the query stayed unchanged.
+    search.current?.focus({ preventScroll: true });
+  }
 
   useLayoutEffect(() => {
     const node = panel.current;
@@ -50,16 +71,24 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
       const button = trigger.current;
       if (!button || !node) return;
       const rect = button.getBoundingClientRect();
-      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - 24);
-      const below = window.innerHeight - rect.bottom - 12;
-      const above = rect.top - 12;
-      const useAbove = below < 220 && above > below;
-      const height = Math.min(420, Math.max(80, (useAbove ? above : below) - 6), window.innerHeight - 24);
+      const viewport = window.visualViewport;
+      const zoom = Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+      const leftEdge = (viewport?.offsetLeft || 0) + 12;
+      const topEdge = (viewport?.offsetTop || 0) + 12;
+      const rightEdge = (viewport?.offsetLeft || 0) + (viewport?.width || window.innerWidth) - 12;
+      const bottomEdge = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) - 12;
+      const width = Math.min(Math.max(rect.width, 280 * zoom), rightEdge - leftEdge);
+      const below = bottomEdge - rect.bottom - 6;
+      const above = rect.top - topEdge - 6;
+      const useAbove = below < 220 * zoom && above > below;
+      const height = Math.min(420 * zoom, Math.max(80 * zoom, useAbove ? above : below), bottomEdge - topEdge);
       const rtl = getComputedStyle(button).direction === "rtl";
-      node.style.width = `${width}px`;
-      node.style.maxHeight = `${height}px`;
-      node.style.left = `${Math.max(12, Math.min(rtl ? rect.right - width : rect.left, window.innerWidth - width - 12))}px`;
-      node.style.top = `${useAbove ? Math.max(12, rect.top - Math.min(node.scrollHeight, height) - 6) : rect.bottom + 6}px`;
+      node.style.width = `${width / zoom}px`;
+      node.style.maxHeight = `${height / zoom}px`;
+      node.style.direction = rtl ? "rtl" : "ltr";
+      node.style.left = `${Math.max(leftEdge, Math.min(rtl ? rect.right - width : rect.left, rightEdge - width)) / zoom}px`;
+      const panelHeight = Math.min(node.scrollHeight * zoom, height);
+      node.style.top = `${Math.max(topEdge, Math.min(useAbove ? rect.top - panelHeight - 6 : rect.bottom + 6, bottomEdge - panelHeight)) / zoom}px`;
     }
     position();
     search.current?.focus();
@@ -78,16 +107,31 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
     window.addEventListener("keydown", keyboard, true);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
+    window.visualViewport?.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("scroll", position);
+    const resize = new ResizeObserver(position);
+    resize.observe(node);
+    if (trigger.current) resize.observe(trigger.current);
     return () => {
+      resize.disconnect();
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("keydown", keyboard, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
+      window.visualViewport?.removeEventListener("resize", position);
+      window.visualViewport?.removeEventListener("scroll", position);
       if (typeof node.hidePopover === "function" && node.matches(":popover-open")) node.hidePopover();
     };
   }, [open, disabled]);
 
-  return <div ref={root} className={`${styles.control} ${className}`} data-auto-reload-safe-input="true">
+  useLayoutEffect(() => {
+    if (!open || disabled || !focusSearchFromKey.current || !search.current) return;
+    focusSearchFromKey.current = false;
+    search.current.focus({ preventScroll: true });
+    search.current.setSelectionRange(query.length, query.length);
+  }, [open, disabled, query]);
+
+  return <div ref={root} className={`${styles.control} ${className}`} data-auto-reload-safe-input="true" onKeyDown={searchFromKeyboard}>
     <span className={styles.label}>{label}</span>
     <button ref={trigger} type="button" className={styles.trigger} disabled={disabled} aria-label={ariaLabel || label}
       aria-haspopup="dialog" aria-expanded={open && !disabled} aria-controls={id} title={value.length ? selectedLabels.join(", ") : allLabel}
