@@ -40,6 +40,7 @@ export function WorkspacePane({ id, active, onDirtyChange, children }: {
   useLayoutEffect(() => {
     const node = pane.current;
     if (!node) return;
+    let dirtyReportTimer: number | null = null;
     function reportDirty() {
       for (const control of dirtyControls.current) {
         if (!control.isConnected || !node!.contains(control)) dirtyControls.current.delete(control);
@@ -49,11 +50,21 @@ export function WorkspacePane({ id, active, onDirtyChange, children }: {
       dirty.current = next;
       onDirtyRef.current(id, next);
     }
+    function scheduleDirtyReport() {
+      if (dirtyReportTimer !== null) return;
+      // A select emits native input before React's change handler. Updating the
+      // parent during capture can restore its old controlled value before that
+      // handler runs. Report after the complete input/change event sequence.
+      dirtyReportTimer = window.setTimeout(() => {
+        dirtyReportTimer = null;
+        reportDirty();
+      }, 0);
+    }
     function edited(event: Event) {
       const target = event.target instanceof Element ? event.target.closest(editableControl) : null;
       if (!target || target.closest('[data-auto-reload-safe-input="true"]') || !target.closest(editingSurface)) return;
       dirtyControls.current.add(target);
-      reportDirty();
+      scheduleDirtyReport();
     }
     function suspendDialogs() {
       for (const dialog of node!.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
@@ -70,7 +81,7 @@ export function WorkspacePane({ id, active, onDirtyChange, children }: {
       if (activeRef.current && !restoringScroll.current) scroll.current = { x: window.scrollX, y: window.scrollY };
     }
     const observer = new MutationObserver(() => {
-      reportDirty();
+      scheduleDirtyReport();
       if (!activeRef.current) suspendDialogs();
     });
     observer.observe(node, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
@@ -80,6 +91,7 @@ export function WorkspacePane({ id, active, onDirtyChange, children }: {
     window.addEventListener(captureEvent, capture);
     return () => {
       observer.disconnect();
+      if (dirtyReportTimer !== null) window.clearTimeout(dirtyReportTimer);
       node.removeEventListener("input", edited, true);
       node.removeEventListener("change", edited, true);
       window.removeEventListener("scroll", scrollChanged);
