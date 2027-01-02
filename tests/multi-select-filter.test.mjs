@@ -47,6 +47,17 @@ test('searching options preserves selected values that are temporarily hidden',t
   view.find('');assert.equal(view.checkbox('Catherine').props.disabled,true);
 });
 
+test('rapid checkbox changes before a parent rerender keep every selected value',t=>{
+  const view=harness(t);view.trigger().props.onClick();
+  const nodes=view.nodes();
+  const checkbox=name=>elements(nodes.find(node=>node.type==='label'&&text(node)===name)).find(node=>node.type==='input');
+  checkbox('Alia').props.onChange();
+  checkbox('Basma').props.onChange();
+  assert.deepEqual(view.props.value,['1','2']);
+  checkbox('Alia').props.onChange();
+  assert.deepEqual(view.props.value,['2']);
+});
+
 test('empty selections match all, selected values combine with OR, and filtering never duplicates or mutates rows',()=>{
   const rows=Object.freeze([{id:1,status:'open',people:[1,2]},{id:2,status:'closed',people:[2]},{id:3,status:'open',people:[3]}].map(Object.freeze));
   assert.equal(matchesFilter([],null),true);

@@ -23,8 +23,15 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const selection = useRef(value);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  useLayoutEffect(() => { selection.current = value; }, [value]);
+  function updateSelection(next: string[]) {
+    // Keep consecutive checkbox events cumulative even before the owner renders.
+    selection.current = next;
+    onChange(next);
+  }
   const selectedLabels = value.map(item => options.find(option => option.value === item)?.label ?? item);
   const summary = value.length ? selectedLabels[0] : allLabel;
   const visible = options.filter(option => option.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -90,14 +97,14 @@ export function MultiSelectFilter({ label, value, onChange, options, allLabel = 
     <div ref={panel} id={id} role="dialog" aria-label={`${label} options`} popover="manual" hidden={!open || disabled} className={styles.panel}
       onBlur={event => { if (event.relatedTarget instanceof Node && !root.current?.contains(event.relatedTarget)) setOpen(false); }}>
       <header><div><strong>{label}</strong><small>{value.length ? `${value.length} selected` : "All values"}</small></div>
-        {value.length > 0 && <button type="button" className={styles.clear} onClick={() => onChange([])}>Clear</button>}
+        {value.length > 0 && <button type="button" className={styles.clear} onClick={() => updateSelection([])}>Clear</button>}
         <button type="button" className={styles.close} aria-label={`Close ${label} filter`} onClick={() => {setOpen(false);trigger.current?.focus();}}><X size={15}/></button>
       </header>
       <div className={styles.search}><Search size={15}/><input ref={search} type="search" aria-label={`Search ${label}`} placeholder="Search options…" value={query} onChange={event => setQuery(event.currentTarget.value)}/></div>
       <div className={styles.options} role="group" aria-label={`${label} choices`}>
-        <button type="button" className={styles.all} aria-pressed={value.length === 0} onClick={() => onChange([])}><span className={styles.allCheck}>{value.length === 0 && <Check size={13}/>}</span>{allLabel}</button>
+        <button type="button" className={styles.all} aria-pressed={value.length === 0} onClick={() => updateSelection([])}><span className={styles.allCheck}>{value.length === 0 && <Check size={13}/>}</span>{allLabel}</button>
         {visible.map(option => <label key={option.value} className={`${styles.option} ${value.includes(option.value) ? styles.selected : ""}`}>
-          <input type="checkbox" disabled={option.disabled} checked={value.includes(option.value)} onChange={() => onChange(toggleFilterValue(value, option.value))}/><span>{option.label}</span>
+          <input type="checkbox" disabled={option.disabled} checked={value.includes(option.value)} onChange={() => updateSelection(toggleFilterValue(selection.current, option.value))}/><span>{option.label}</span>
         </label>)}
         {!visible.length && <p className={styles.empty}>No matching options.</p>}
       </div>
