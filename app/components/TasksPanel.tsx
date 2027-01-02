@@ -234,9 +234,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
 
   function openCreate() {
     setEditing(null);
-    const next = blankDraft();
-    next.assignedUserId = state.assignees[0]?.id ?? 0;
-    setDraft(next);
+    setDraft(blankDraft());
     setCreateOpen(true);
   }
 
@@ -527,7 +525,7 @@ function PlanTaskLauncher({showToast,close}:{showToast:(message:string)=>void;cl
     clientId,year,month:monthNumber,part,title:(client.companyName || client.name)+" · "+month+" · Part "+part,
     startAt:schedule?.startAt || month+"-"+(part===1?"01":"16")+"T11:00",
     deadlineAt:schedule?.deadlineAt || month+"-"+(part===1?"15":String(new Date(year,monthNumber,0).getDate()))+"T20:00",
-    designerId:schedule?.designerId || portal.planning.designers[0]?.id || 0,
+    designerId:schedule?.designerId ?? 0,
     close,
     save:async(request,message)=>{
       try {
