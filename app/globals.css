@@ -771,6 +771,7 @@ input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; -
 .delete-item:hover { background: #f9e5e3; color: var(--danger); }
 .delete-item:disabled { opacity: .25; cursor: not-allowed; }
 .document-bottom { margin-top: 16px; display: grid; grid-template-columns: 1fr 300px; gap: 20px; align-items: start; }
+.document-bottom-invoice { grid-template-columns: minmax(0, 300px); justify-content: end; }
 .document-notes { display: flex; flex-direction: column; gap: 12px; }
 .template-note { padding: 13px; border: 1px solid var(--line); border-radius: 8px; display: flex; gap: 9px; color: var(--success); }
 .template-note p { margin: 0; display: flex; flex-direction: column; gap: 3px; }

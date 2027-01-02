@@ -355,13 +355,14 @@ export async function generateDocumentPdf(draft: DocumentDraft, client: Client, 
   }
 
   y = totals(doc, draft, y + 3, theme) + 6;
-  const showPaymentNotes = draft.type !== "invoice" || Boolean(draft.paymentTerms.trim() || draft.notesExclusions.trim());
-  const paymentTermsText = draft.paymentTerms.trim() || (draft.type === "invoice" ? "—" : "50% advance payment • 50% upon completion");
-  const notesText = draft.notesExclusions.trim() || "—";
+  // Legacy invoice terms stay stored, but must not render or reserve layout space.
+  const showPaymentNotes = draft.type === "quotation";
+  const paymentTermsText = showPaymentNotes ? draft.paymentTerms.trim() || "50% advance payment • 50% upon completion" : "";
+  const notesText = showPaymentNotes ? draft.notesExclusions.trim() || "—" : "";
   doc.setFont("FMGArial", "normal");
   doc.setFontSize(7);
-  const paymentTermsLines = doc.splitTextToSize(arabicText(doc, paymentTermsText), 134) as string[];
-  const notesLines = doc.splitTextToSize(arabicText(doc, notesText), 134) as string[];
+  const paymentTermsLines = showPaymentNotes ? doc.splitTextToSize(arabicText(doc, paymentTermsText), 134) as string[] : [];
+  const notesLines = showPaymentNotes ? doc.splitTextToSize(arabicText(doc, notesText), 134) as string[] : [];
   const paymentTermsHeight = Math.max(10, 5 + paymentTermsLines.length * 3.6);
   const notesHeight = Math.max(10, 5 + notesLines.length * 3.6);
   const paymentNotesHeight = showPaymentNotes ? 10 + paymentTermsHeight + notesHeight + 4 : 0;

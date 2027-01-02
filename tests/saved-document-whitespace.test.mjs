@@ -73,7 +73,7 @@ test('saved invoice and quotation whitespace survives edit, reload, preview and 
     const reloadedState = await app.state(new Request('https://fixture.test/api/state')).then(response => response.json());
     saved = reloadedState.documents.find(document => document.id === saved.id);
     assert.deepEqual(saved.items, edited.items, 'A fresh read after editing must preserve the exact table text');
-    const stored = await app.database.prepare('SELECT items_json FROM documents WHERE id=?').bind(saved.id).first();
+    const stored = await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(saved.id).first();
     assert.deepEqual(JSON.parse(stored.items_json), edited.items);
 
     const markup = renderToStaticMarkup(React.createElement(app.DocumentTablePreview, {items: saved.items, type, media, currency: 'EGP'}));
@@ -83,8 +83,16 @@ test('saved invoice and quotation whitespace survives edit, reload, preview and 
     if (media) for (const field of ['inputs', 'outputs']) assert.ok(renderedText.includes(edited.items[0][field].join('\n')));
     if (!media && type === 'quotation') assert.ok(renderedText.includes(edited.items[0].includedServices.join('\n')));
     const preview = renderToStaticMarkup(React.createElement(app.DocumentPreview, {draft: saved, client, category, code: saved.generatedCode}));
-    assert.ok(preview.includes(`<span>${edited.paymentTerms}</span>`));
-    assert.ok(preview.includes(`<span>${edited.notesExclusions}</span>`));
+    assert.equal(saved.paymentTerms, edited.paymentTerms, 'Saved payment terms remain intact even when invoices hide the section');
+    assert.equal(saved.notesExclusions, edited.notesExclusions, 'Saved notes remain intact even when invoices hide the section');
+    if (type === 'quotation') {
+      assert.ok(preview.includes(`<span>${edited.paymentTerms}</span>`));
+      assert.ok(preview.includes(`<span>${edited.notesExclusions}</span>`));
+    } else {
+      assert.ok(!preview.includes('PAYMENT &amp; NOTES'));
+      assert.ok(!preview.includes(edited.paymentTerms));
+      assert.ok(!preview.includes(edited.notesExclusions));
+    }
 
     const widths = media ? type === 'invoice' ? [8, 35, 40, 39, 28, 32] : [39, 42, 41, 28, 32] : type === 'invoice' ? [10, 106, 15, 25, 26] : [10, 76, 18, 22, 26, 30];
     const layout = app.itemLayout(probe, saved, saved.items[0], 0, widths, media);
@@ -96,22 +104,37 @@ test('saved invoice and quotation whitespace survives edit, reload, preview and 
       assert.deepEqual(layout.cells[nameIndex + 1].lines, edited.items[0].inputs);
       assert.deepEqual(layout.cells[nameIndex + 2].lines, edited.items[0].outputs);
     }
-    const captureStart = pdfTextCalls.length;
-    const response = await app.pdf(new Request(`https://fixture.test/api/pdf/${saved.id}`), {params: Promise.resolve({id: String(saved.id)})});
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'application/pdf');
-    assert.equal(response.headers.get('cache-control'), 'private, no-store');
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    assert.equal(Buffer.from(bytes.slice(0, 4)).toString(), '%PDF');
-    for (const start of ['First  payment', 'First  note']) {
-      const call = pdfTextCalls.slice(captureStart).find(args => typeof args[0] === 'string' && args[0].startsWith(start));
-      assert.ok(call, `The saved ${start} block must be rendered`);
-      assert.ok(call[0].includes('\n\n'), 'PDF notes must retain an explicit blank line');
-      assert.equal(call[1], 59);
-      assert.equal(call[3].align, 'left', 'Mixed Arabic/English notes must start inside their value cell');
-      assert.equal(call[3].maxWidth, 134);
+    for (const download of [false, true]) {
+      const captureStart = pdfTextCalls.length;
+      const response = await app.pdf(new Request(`https://fixture.test/api/pdf/${saved.id}${download ? '?download=1' : ''}`), {params: Promise.resolve({id: String(saved.id)})});
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'application/pdf');
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      assert.ok(response.headers.get('content-disposition').startsWith(download ? 'attachment;' : 'inline;'));
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      assert.equal(Buffer.from(bytes.slice(0, 4)).toString(), '%PDF');
+      const renderedCalls = pdfTextCalls.slice(captureStart);
+      if (type === 'invoice') {
+        for (const heading of ['PAYMENT & NOTES  /', 'PAYMENT TERMS', 'NOTES / EXCLUSIONS']) {
+          assert.ok(!renderedCalls.some(args => args[0] === heading), `${heading} must not render in invoice preview or download`);
+        }
+      }
+      for (const start of ['First  payment', 'First  note']) {
+        const call = renderedCalls.find(args => typeof args[0] === 'string' && args[0].startsWith(start));
+        if (type === 'invoice') {
+          assert.equal(call, undefined, 'Saved invoice payment and note text must not render');
+          continue;
+        }
+        assert.ok(call, `The saved ${start} block must be rendered`);
+        assert.ok(call[0].includes('\n\n'), 'PDF notes must retain an explicit blank line');
+        assert.equal(call[1], 59);
+        assert.equal(call[3].align, 'left', 'Mixed Arabic/English notes must start inside their value cell');
+        assert.equal(call[3].maxWidth, 134);
+      }
+      const afterRendering = await app.database.prepare('SELECT * FROM documents WHERE id=?').bind(saved.id).first();
+      assert.deepEqual(afterRendering, stored, `${download ? 'Downloading' : 'Previewing'} must not change stored document data, amounts or terms`);
+      if (!download) await writeFile(`work/saved-whitespace-${type}-${media ? 'media' : 'agency'}.pdf`, bytes);
     }
-    await writeFile(`work/saved-whitespace-${type}-${media ? 'media' : 'agency'}.pdf`, bytes);
     await writeFile(`work/saved-whitespace-${type}-${media ? 'media' : 'agency'}.html`, preview);
   }
 });
