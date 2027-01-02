@@ -228,6 +228,9 @@ export async function taskAssignees(session: AuthSession): Promise<TaskAssignee[
 }
 
 export async function getTasksState(session: AuthSession, calendar?: string): Promise<TasksState> {
+  // The explicit task list spans every saved period, but keeps the base
+  // assigned-or-created access rules instead of expanding planner access.
+  const list = calendar === "list";
   const combined=Boolean(calendar?.startsWith("all:"));
   calendar=calendar?.replace(/^all:/,"");
   const role = taskWorkflowRole(session);
@@ -256,8 +259,8 @@ export async function getTasksState(session: AuthSession, calendar?: string): Pr
       t.submission_url AS submissionUrl, t.submitted_at AS submittedAt, t.late_minutes AS lateMinutes,
       t.created_at AS createdAt, t.updated_at AS updatedAt
     FROM agency_tasks t WHERE ${accessWhere}${selection}
-    ORDER BY t.created_at DESC, t.id DESC
-    LIMIT 1000`);
+    ORDER BY t.created_at ${list ? "ASC" : "DESC"}, t.id ${list ? "ASC" : "DESC"}
+    ${list ? "" : "LIMIT 1000"}`);
   const rows = !accessWhere.includes("?")
     ? await query.all<Record<string, unknown>>()
     : role === "account_manager"

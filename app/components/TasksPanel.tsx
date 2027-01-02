@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileText,
   Link2,
+  ListOrdered,
   LoaderCircle,
   Plus,
   Pencil,
@@ -21,6 +22,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientPortalState, AgencyTask, TaskGridCell, TaskReference, TasksState } from "../types";
 import { emptyTaskTiming, parseTaskTiming, type TaskTiming } from "../lib/task-timing";
+import { defaultTaskListScope, personalTask, selectTaskList, type TaskListScope, type TaskListStatus } from "../lib/task-list";
 import { TaskTimingFields } from "./TaskTimingFields";
 import styles from "./TasksPanel.module.css";
 
@@ -101,9 +103,10 @@ function durationLabel(minutes: number) {
   return [days ? `${days}d` : "", hours ? `${hours}h` : "", rest ? `${rest}m` : ""].filter(Boolean).join(" ");
 }
 
-function personalTask(task: AgencyTask, userId: number): AgencyTask {
-  const delivery = task.submissions.find(item => item.userId === userId);
-  return delivery ? {...task,status:task.reviewRequired && task.status!=="submitted"?"review":"submitted",submittedAt:delivery.submittedAt,lateMinutes:delivery.lateMinutes,liveLateMinutes:delivery.lateMinutes} : task;
+function assignedDateLabel(value: string) {
+  const normalized = value.trim().replace(" ", "T");
+  const date = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : normalized + "Z");
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat("en-GB", {timeZone:"Africa/Cairo",day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:true}).format(date) : value || "—";
 }
 function statusCopy(task: AgencyTask) {
   if (task.status === "review") return "Awaiting approvals";
@@ -126,22 +129,32 @@ function TaskModal({ eyebrow, title, description, onClose, children }: { eyebrow
 
 export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToast:(message:string)=>void}) {
   const [month,setMonth]=useState(()=>{const now=cairoLocalParts();return now.year+"-"+now.month;});
+  const [listView,setListView]=useState(!standard);
   return <>
-    {<label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label>}
-    <TaskWorkspace key={(standard?"plans":"all")+month} month={month} combined={!standard} showToast={showToast}/>
+    <div className={styles.viewToolbar}>
+      {!standard && <div className={styles.viewChoices} role="group" aria-label="Task view">
+        <button type="button" aria-pressed={listView} onClick={()=>setListView(true)}><ListOrdered size={17}/>Task list <small>All dates</small></button>
+        <button type="button" aria-pressed={!listView} onClick={()=>setListView(false)}><CalendarDays size={17}/>Monthly view</button>
+      </div>}
+      {!listView ? <label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label> : <p>Every month together · oldest assignments first</p>}
+    </div>
+    <TaskWorkspace key={listView?"task-list":(standard?"plans":"all")+month} month={listView?"":month} listView={listView} combined={!standard} showToast={showToast}/>
   </>;
 }
 
-export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
+export function TaskWorkspace({month,showToast,plan,combined=false,listView=false}:{listView?:boolean;combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const endpoint=month?"/api/tasks?month="+month+(combined?"&view=all":""):"/api/tasks";
+  const endpoint=listView?"/api/tasks?view=list":month?"/api/tasks?month="+month+(combined?"&view=all":""):"/api/tasks";
   const [state, setState] = useState<TasksState>(emptyState);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [timingBusy, setTimingBusy] = useState(false);
   const [editing,setEditing]=useState<AgencyTask|null>(null);
-  const [kindFilter,setKindFilter]=useState("all");
-  const [sortDirection,setSortDirection]=useState("desc");
+  const [kindFilter,setKindFilter]=useState<"all"|"regular"|"plans">("all");
+  const [sortDirection,setSortDirection]=useState<"asc"|"desc">(listView?"asc":"desc");
+  const [listScope,setListScope]=useState<TaskListScope|null>(null);
+  const [listStatus,setListStatus]=useState<TaskListStatus>("all");
+  const ownerScope=listScope??defaultTaskListScope(state.role);
   const [preview,setPreview]=useState<string|null>(null);
   const [rejection,setRejection]=useState<{taskId:number;userId:number;name:string}|null>(null);
   const [revisionNote,setRevisionNote]=useState("");
@@ -257,18 +270,19 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
     setDraft((current) => ({ ...current, references: current.references.map((reference, refIndex) => refIndex === index ? { ...reference, [key]: value } : reference) }));
   }
 
+  const ownedTasks = useMemo(() => selectTaskList(state.tasks,{userId:state.userId,scope:ownerScope,status:"all",kind:"all",order:"asc"}),[state.tasks,state.userId,ownerScope]);
   const stats = useMemo(() => {
     const currentDate = state.currentDate;
-    const relevant = state.role === "member" ? state.tasks.map(task=>personalTask(task,state.userId)) : state.tasks;
+    const relevant = listView ? (ownerScope === "mine" ? ownedTasks.map(task=>personalTask(task,state.userId)) : ownedTasks) : state.role === "member" ? state.tasks.map(task=>personalTask(task,state.userId)) : state.tasks;
     return {
-      mine: state.tasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId) && personalTask(task,state.userId).status === "assigned").length,
+      mine: listView ? relevant.filter(task=>task.status==="assigned").length : state.tasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId) && personalTask(task,state.userId).status === "assigned").length,
       dueToday: relevant.filter((task) => taskTouchesDate(task, currentDate) && task.status === "assigned").length,
       submittedToday: relevant.filter((task) => task.submittedAt.slice(0, 10) === currentDate).length,
       overdue: relevant.filter((task) => task.status === "assigned" && task.liveLateMinutes > 0).length,
     };
-  }, [state]);
+  }, [state,listView,ownerScope,ownedTasks]);
 
-  const filteredTasks = useMemo(() => state.tasks.filter((task) => {
+  const filteredTasks = useMemo(() => listView ? selectTaskList(state.tasks,{userId:state.userId,scope:ownerScope,status:listStatus,kind:kindFilter,order:sortDirection}) : state.tasks.filter((task) => {
     if(kindFilter==="plans"&&!task.planTask||kindFilter==="regular"&&task.planTask)return false;
     if(scope==="assigned")return task.status==="assigned";
     if(scope==="account_review")return task.status==="review"&&!task.creatorApproval;
@@ -278,7 +292,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
     if (scope === "created") return task.createdByUserId === state.userId;
     if (scope === "submitted") return (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted";
     return true;
-  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope, state,kindFilter,sortDirection]);
+  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope,state,kindFilter,sortDirection,listView,ownerScope,listStatus]);
 
   const dailyTasks = useMemo(() => state.tasks.filter((task) => taskTouchesDate(task, dailyDate) && (dailyEmployee === "all" || task.assignedUsers.some(a => a.id === Number(dailyEmployee)))).map(task => dailyEmployee === "all" ? task : personalTask(task, Number(dailyEmployee))), [dailyDate, dailyEmployee, state.tasks]);
   const dailyGroups = useMemo(() => {
@@ -307,23 +321,23 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
     });
   }
 
-  return <div ref={workspaceRef} className={styles.workspace}>
+  return <div ref={workspaceRef} className={`${styles.workspace} ${listView?styles.chronological:""}`}>
     {!plan && <>
     {month && !combined ? <PlanCalendar month={month} tasks={state.tasks} loading={loading} onOpen={id=>{
       setScope("all");setExpanded(current=>new Set(current).add(id));
       requestAnimationFrame(()=>workspaceRef.current?.querySelector(`[id="task-${id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));
     }}/> : <section className={styles.hero}>
-      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>This month’s tasks, in one place.</h2><p>Assign detailed work, keep every reference together, and measure delivery against the exact deadline.</p></div>
+      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>{listView?"Your work, in order.":"This month’s tasks, in one place."}</h2><p>{listView?"Regular tasks and monthly plans across all dates. Start with the oldest assignment, then work your way forward.":"Assign detailed work, keep every reference together, and measure delivery against the exact deadline."}</p></div>
       {state.canCreate && <div className={styles.assignActions}><button type="button" className={styles.createButton} onClick={openCreate}><Plus size={17} /> Assign a task</button><button type="button" className={styles.createButton} onClick={()=>setPlanOpen(true)}><CalendarDays size={17}/> Assign plan task</button></div>}
       <div className={styles.stats}>
-        <article><span><UserRound size={18} /></span><div><small>MY OPEN TASKS</small><strong>{stats.mine}</strong></div></article>
+        <article><span><UserRound size={18} /></span><div><small>{listView?"OPEN IN THIS LIST":"MY OPEN TASKS"}</small><strong>{stats.mine}</strong></div></article>
         <article><span><CalendarDays size={18} /></span><div><small>OPEN TODAY</small><strong>{stats.dueToday}</strong></div></article>
         <article><span><Check size={18} /></span><div><small>SUBMITTED TODAY</small><strong>{stats.submittedToday}</strong></div></article>
         <article className={stats.overdue ? styles.dangerStat : ""}><span><Clock3 size={18} /></span><div><small>OVERDUE</small><strong>{stats.overdue}</strong></div></article>
       </div>
     </section>}
 
-    {!month && state.canViewDaily && <section className={styles.dailyPanel}>
+    {!month && !listView && state.canViewDaily && <section className={styles.dailyPanel}>
       <header><div><span>DAILY DELIVERY BOARD</span><h2>Who is working on what?</h2><p>The date starts on today in Cairo. Multi-day tasks stay visible on every active day.</p></div><div className={styles.dailyFilters}><label><CalendarDays size={15} /><span>Day</span><input type="date" value={dailyDate} onChange={(event) => setDailyDate(event.target.value)} /></label><label><UsersRound size={15} /><span>Employee</span><select value={dailyEmployee} onChange={(event) => setDailyEmployee(event.target.value)}><option value="all">All team members</option>{state.assignees.map((assignee) => <option key={assignee.id} value={assignee.id}>{assignee.displayName}</option>)}</select></label></div></header>
       <div className={styles.dailySummary}><span><strong>{dailyTasks.length}</strong> tasks</span><span><strong>{dailyTasks.filter((task) => task.status === "submitted").length}</strong> submitted</span><span><strong>{dailyTasks.filter((task) => task.status === "assigned").length}</strong> not submitted</span><span><strong>{dailyTasks.filter((task) => task.liveLateMinutes > 0 && task.status === "assigned").length}</strong> overdue</span></div>
       {dailyGroups.length ? <div className={styles.dailyGroups}>{dailyGroups.map(([userId, group]) => <article key={userId} className={styles.dailyPerson}>
@@ -333,31 +347,39 @@ export function TaskWorkspace({month,showToast,plan,combined=false}:{combined?:b
     </section>}
 
     <section className={styles.taskPanel}>
-      <header><div><span>{combined?"MONTHLY TASK WORKSPACE":month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{combined?"Tasks · "+month:month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>Open a task to see its brief, grid direction, references, and submission status.</p></div><div className={styles.scopeFilters}>
+      <header><div><span>{listView?"YOUR TASK LIST":combined?"MONTHLY TASK WORKSPACE":month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{listView?(ownerScope==="created"?"Assigned by me":ownerScope==="mine"?"Assigned to me":"All task assignments"):combined?"Tasks · "+month:month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>{listView?"All dates included. Open any task to follow its details, delivery and reviews.":"Open a task to see its brief, grid direction, references, and submission status."}</p></div>{listView?<div className={styles.scopeFilters} role="group" aria-label="Task ownership">
+        <button type="button" aria-pressed={ownerScope==="mine"} className={ownerScope==="mine"?styles.activeFilter:""} onClick={()=>setListScope("mine")}>Assigned to me <span>{state.tasks.filter(task=>task.assignedUsers.some(a=>a.id===state.userId)).length}</span></button>
+        {(state.canCreate||state.tasks.some(task=>task.createdByUserId===state.userId))&&<button type="button" aria-pressed={ownerScope==="created"} className={ownerScope==="created"?styles.activeFilter:""} onClick={()=>setListScope("created")}>Assigned by me <span>{state.tasks.filter(task=>task.createdByUserId===state.userId).length}</span></button>}
+        {(state.canCreate||state.canViewDaily)&&<button type="button" aria-pressed={ownerScope==="all"} className={ownerScope==="all"?styles.activeFilter:""} onClick={()=>setListScope("all")}>All accessible <span>{state.tasks.length}</span></button>}
+      </div>:<div className={styles.scopeFilters}>
         <button className={scope === "mine" ? styles.activeFilter : ""} onClick={() => setScope("mine")}>Assigned to me <span>{state.tasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId)).length}</span></button>
         {state.canCreate && <button className={scope === "created" ? styles.activeFilter : ""} onClick={() => setScope("created")}>Created by me <span>{state.tasks.filter((task) => task.createdByUserId === state.userId).length}</span></button>}
         {(month || state.canViewDaily) && <button className={scope === "all" ? styles.activeFilter : ""} onClick={() => setScope("all")}>All <span>{state.tasks.length}</span></button>}
         <button className={scope==="assigned"?styles.activeFilter:""} onClick={()=>setScope("assigned")}>In progress</button><button className={scope==="account_review"?styles.activeFilter:""} onClick={()=>setScope("account_review")}>1 · Account Manager review</button><button className={scope==="admin_review"?styles.activeFilter:""} onClick={()=>setScope("admin_review")}>2 · Administrator review</button>
         <button className={scope === "review" ? styles.activeFilter : ""} onClick={()=>setScope("review")}>Awaiting approvals <span>{state.tasks.filter(task=>task.status==="review").length}</span></button>
         <button className={scope === "submitted" ? styles.activeFilter : ""} onClick={() => setScope("submitted")}>Submitted <span>{state.tasks.filter((task) => (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted").length}</span></button>
-      </div></header>
+      </div>}</header>
 
-      <div className={styles.dailyFilters}><label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value)}><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label><span>{filteredTasks.length} tasks shown</span></div>
-      {loading ? <div className={styles.loading}><LoaderCircle size={28} /><strong>Loading tasks…</strong></div> : filteredTasks.length ? <div className={styles.taskList}>{filteredTasks.map((task) => {
+      <div className={`${styles.dailyFilters} ${listView?styles.listFilters:""}`}>
+        {listView&&<label>Status<select aria-label="Task status" value={listStatus} onChange={e=>setListStatus(e.target.value as TaskListStatus)}><option value="all">All statuses</option><option value="assigned">In progress</option><option value="review">Awaiting approvals</option><option value="account_review">1 · Account Manager review</option><option value="admin_review">2 · Administrator review</option><option value="submitted">Completed / delivered</option></select></label>}
+        <label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value as typeof kindFilter)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value as typeof sortDirection)}><option value="asc">Oldest first</option><option value="desc">Newest first</option></select></label><span className={listView?styles.listCount:undefined}><strong>{filteredTasks.length}</strong> tasks shown{listView?" · all dates":""}</span>
+      </div>
+      {loading ? <div className={styles.loading}><LoaderCircle size={28} /><strong>Loading tasks…</strong></div> : filteredTasks.length ? <div className={styles.taskList}>{filteredTasks.map((task,index) => {
         const open = expanded.has(task.id);
         const mine = task.assignedUsers.some(person => person.id === state.userId);
-        const displayTask = mine ? personalTask(task,state.userId) : task;
+        const displayTask = mine && (!listView||ownerScope==="mine") ? personalTask(task,state.userId) : task;
         return <article id={`task-${task.id}`} key={task.id} className={`${styles.taskCard} ${task.planTask ? styles.planCard : ""} ${displayTask.liveLateMinutes && displayTask.status === "assigned" ? styles.overdueCard : ""}`}>
           <button type="button" className={styles.taskToggle} onClick={() => toggleTask(task.id)} aria-expanded={open}>
-            <span className={displayTask.status === "submitted" ? styles.doneIcon : displayTask.liveLateMinutes ? styles.lateIcon : styles.progressIcon}>{displayTask.status === "submitted" ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}</span>
-            <span className={styles.taskIdentity}><small>{task.planTask && <b className={styles.planBadge}>Client plan</b>} #{String(task.id).padStart(4, "0")} · {task.assignedUsers.map(a => a.displayName).join(", ")}</small><strong>{task.title}</strong><em>Assigned by {task.createdByName} · {task.status === "submitted" ? "Completed" : task.status==="review" ? (task.creatorApproval?"Stage 2 · Administrator review":"Stage 1 · Account Manager review") : `${task.submissions.length}/${task.assignedUsers.length} delivered`}{mine && displayTask.status === "submitted" && task.status !== "submitted" ? " · Your part is done — waiting for teammates" : ""}</em></span>
-            <span className={styles.schedule}><small>START</small><strong>{dateTimeLabel(task.startAt)}</strong></span>
+            <span className={`${displayTask.status === "submitted" ? styles.doneIcon : displayTask.liveLateMinutes ? styles.lateIcon : styles.progressIcon} ${listView?styles.listNumber:""}`}>{listView?String(index+1).padStart(2,"0"):displayTask.status === "submitted" ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}</span>
+            <span className={styles.taskIdentity}><small>{task.planTask && <b className={styles.planBadge}>Client plan</b>} #{String(task.id).padStart(4, "0")} · {task.assignedUsers.map(a => a.displayName).join(", ")}</small><strong>{task.title}</strong><em>Assigned by {task.createdByName} · {task.status === "submitted" ? "Completed" : task.status==="review" ? (task.creatorApproval?"Stage 2 · Administrator review":"Stage 1 · Account Manager review") : `${task.submissions.length}/${task.assignedUsers.length} delivered`}{mine && displayTask.status === "submitted" && task.status !== "submitted" ? " · Your part is done — waiting for teammates" : ""}</em>{listView&&<span className={styles.mobileTaskMeta}><span>Assigned {assignedDateLabel(task.createdAt)}</span><span>Due {dateTimeLabel(task.deadlineAt)}</span><b>{statusCopy(displayTask)}</b></span>}</span>
+            <span className={styles.schedule}><small>{listView?"ASSIGNED":"START"}</small><strong>{listView?assignedDateLabel(task.createdAt):dateTimeLabel(task.startAt)}</strong></span>
             <span className={styles.schedule}><small>DEADLINE</small><strong>{dateTimeLabel(task.deadlineAt)}</strong></span>
             <span className={`${styles.statusBadge} ${displayTask.status === "submitted" ? styles.doneText : displayTask.liveLateMinutes ? styles.lateText : styles.openText}`}>{statusCopy(displayTask)}</span>
             <span className={styles.expandLabel}>{open ? "Hide" : "Details"}<ChevronDown className={open ? styles.rotated : ""} size={16} /></span>
           </button>
           {open && <div className={styles.taskDetails}>
             <div className={styles.detailGrid}>
+              {listView&&<section><span><CalendarDays size={14}/> SCHEDULE</span><p>Start: {dateTimeLabel(task.startAt)}</p><p>Deadline: {dateTimeLabel(task.deadlineAt)}</p></section>}
               <section><span><FileText size={14} /> TASK DETAILS</span><p>{task.details || "No extra details."}</p></section>
               {task.timing?.presetId && <section><span><Clock3 size={14} /> TASK TIMING</span><p>{task.timing.presetName} · {durationLabel(task.timing.durationMinutes || 0)}</p><p>{task.timing.mode === "duration" ? "Deadline calculated from the start · continuous hours" : "Deadline adjusted manually"}</p></section>}
               {task.notes && <section><span><FileText size={14} /> NOTES</span><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{task.notes}</p></section>}

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {mkdir,readFile,readdir} from 'node:fs/promises';
 import {build} from 'esbuild';
 
-test('Send To explicitly posts one invoice debit, preserves receipts and blocks stale or unauthorized sends',async()=>{
+test('Send To explicitly posts one invoice debit, preserves receipts and blocks stale or unauthorized sends',async(t)=>{
+  // Named invoice receipts use today's Cairo date; keep them in this fixture's
+  // December 2026 statement even when the suite runs after the year rolls over.
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-23T12:00:00Z')});
   process.env.TURSO_DATABASE_URL='file::memory:';delete process.env.TURSO_AUTH_TOKEN;
   await mkdir('work',{recursive:true});
   await build({stdin:{contents:"export {GET,POST} from './app/api/state/route'; export {database} from './app/lib/database'; export {getClientLedgerState,mutateClientLedger} from './app/lib/client-ledger'; export {reconcileInvoicePaymentStatement,setPartialInvoicePayment} from './app/lib/invoice-payments'; export {archiveStatement,restoreTrash} from './app/lib/trash';",resolveDir:process.cwd()},outfile:'work/invoice-ledger-send-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-services',setup(b){

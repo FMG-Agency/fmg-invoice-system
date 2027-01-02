@@ -40,8 +40,10 @@ function errorResponse(error: unknown) {
 }
 
 function taskCalendar(request: Request) {
-  const month = new URL(request.url).searchParams.get("month");
-  return month && /^(20\d\d|2100)-(0[1-9]|1[0-2])$/.test(month) ? (new URL(request.url).searchParams.get("view")==="all"?"all:"+month:month) : "regular";
+  const params = new URL(request.url).searchParams;
+  if (params.get("view") === "list") return "list";
+  const month = params.get("month");
+  return month && /^(20\d\d|2100)-(0[1-9]|1[0-2])$/.test(month) ? (params.get("view")==="all"?"all:"+month:month) : "regular";
 }
 
 export async function GET(request: Request) {
@@ -52,7 +54,7 @@ export async function GET(request: Request) {
     const session = await getSession(request);
     if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
     const calendar = taskCalendar(request);
-    if (calendar !== "regular") {
+    if (calendar !== "regular" && calendar !== "list") {
       await ensureClientPortalDatabase();
       await prepareStandardMonth(calendar.replace(/^all:/,""));
     }

@@ -1,4 +1,40 @@
 .workspace { display: flex; flex-direction: column; gap: 18px; }
+.viewToolbar { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:16px; min-width:0; }
+.viewChoices { display:flex; gap:5px; padding:5px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.viewChoices button { display:flex; align-items:center; gap:8px; padding:10px 14px; min-height:42px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font:inherit; font-size:12px; font-weight:750; cursor:pointer; }
+.viewChoices button[aria-pressed="true"] { background:color-mix(in srgb,var(--yellow) 13%,var(--surface)); color:var(--ink); border-color:color-mix(in srgb,var(--yellow) 30%,var(--line)); }
+.viewChoices small { font-size:10px; font-weight:500; }
+.viewChoices button:focus-visible,.chronological button:focus-visible,.chronological select:focus-visible { outline:2px solid var(--yellow); outline-offset:3px; }
+.viewToolbar>p { margin:0; color:var(--muted); font-size:11px; }
+.viewToolbar .monthPicker { margin-bottom:0; }
+.chronological { min-width:0; width:100%; container-type:inline-size; container-name:task-list; }
+.chronological .taskPanel>header { align-items:flex-start; flex-wrap:wrap; }
+.chronological .scopeFilters { flex-wrap:wrap; max-width:100%; gap:5px; }
+.chronological .scopeFilters button { min-height:36px; }
+.listFilters { flex-wrap:wrap; margin-bottom:16px; padding:12px; background:var(--surface-2); border:1px solid var(--line); border-radius:12px; }
+.listFilters label { background:var(--surface); min-width:0; gap:10px; color:var(--muted); font-size:11px; }
+.listCount { margin-inline-start:auto; padding:5px; color:var(--muted); font-size:11px; white-space:nowrap; }
+.listCount strong { color:var(--ink); }
+.listNumber { font-size:13px; font-weight:900; font-variant-numeric:tabular-nums; }
+.mobileTaskMeta { display:none; }
+.chronological .taskIdentity strong { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+.chronological .taskIdentity em { line-height:1.6; }
+@container task-list (max-width:940px) {
+  .chronological .taskToggle { grid-template-columns:auto minmax(0,1fr) auto; gap:12px; align-items:start; }
+  .chronological .taskToggle .schedule,.chronological .taskToggle .statusBadge { display:none; }
+  .mobileTaskMeta { display:flex; flex-wrap:wrap; gap:5px 12px; padding-top:5px; font-size:10px; color:var(--muted); line-height:1.5; }
+  .mobileTaskMeta b { color:var(--ink); font-weight:650; }
+  .chronological .expandLabel { padding-top:8px; }
+}
+@media(max-width:720px) {
+  .viewToolbar { align-items:stretch; gap:9px; }
+  .viewChoices { width:100%; }
+  .viewChoices button { flex:1; justify-content:center; padding:8px; font-size:11px; }
+  .viewToolbar>p { width:100%; font-size:10px; }
+  .chronological .listFilters { gap:8px; padding:10px; }
+  .listCount { margin-inline-start:0; align-self:flex-start; }
+  .chronological .scopeFilters button { min-width:0; flex:1 1 auto; justify-content:center; }
+}
 
 .hero { padding: 21px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; }
 .heroCopy > span, .dailyPanel > header > div:first-child > span, .taskPanel > header > div:first-child > span { color: var(--yellow-ink); font-size: 11px; font-weight: 900; letter-spacing: 1px; display: flex; align-items: center; gap: 6px; }
