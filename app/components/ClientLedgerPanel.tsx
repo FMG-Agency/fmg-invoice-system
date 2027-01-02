@@ -75,7 +75,7 @@ function Amount({ cents, currency, strong = false }: { cents: number; currency?:
   return <span className={`${styles.amount} ${strong ? styles.amountStrong : ""}`}><bdi>{money(cents)}</bdi>{currency && <small>{currency}</small>}</span>;
 }
 
-export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpenTreasury }: { initialTab: "home" | "accounts"; showToast: (message: string) => void; onOpenInvoice?: (id: number) => void; onOpenTreasury?: () => void }) {
+export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpenTreasury, clientRevision = "" }: { initialTab: "home" | "accounts"; showToast: (message: string) => void; onOpenInvoice?: (id: number) => void; onOpenTreasury?: () => void; clientRevision?: string }) {
   const now = today();
   const [year, setYear] = useState(Number(now.slice(0, 4)));
   const [month, setMonth] = useState("");
@@ -98,6 +98,7 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
     return params.toString();
   }, [year, month, currency, clientId]);
   const currentQuery = useRef(query);
+  const directoryLoad = useRef<AbortController | null>(null), loadedDirectoryRequest = useRef<string | null>(null);
   const loading = loadedRequest !== `${query}:${reload}`;
   const modalOpen = Boolean(profile || transaction || history || opening || plan || descriptionDraft || treasuryEntry);
   const applyLedgerState = useCallback((result: ClientLedgerState) => {
@@ -106,17 +107,21 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
   }, []);
 
   useEffect(() => {
+    const requestKey = `${query}:${reload}:${clientRevision}`;
+    if (busy || loadedDirectoryRequest.current === requestKey) return;
     const controller = new AbortController(); currentQuery.current = query;
+    directoryLoad.current = controller;
     fetch("/api/client-ledger?" + query, { signal: controller.signal, cache: "no-store" }).then(async response => {
       const result = await response.json() as ClientLedgerState & { error?: string };
       if (!response.ok) throw new Error(result.error || "تعذر تحميل حسابات العملاء.");
-      if (!controller.signal.aborted) { applyLedgerState(result); setError(""); }
-    }).catch(reason => { if (!controller.signal.aborted) { setError(reason instanceof Error ? reason.message : "تعذر تحميل الحسابات."); setState(null); } }).finally(() => { if (!controller.signal.aborted) setLoadedRequest(`${query}:${reload}`); });
+      if (!controller.signal.aborted) { loadedDirectoryRequest.current = requestKey; applyLedgerState(result); setError(""); }
+    }).catch(reason => { if (!controller.signal.aborted) { setError(reason instanceof Error ? reason.message : "تعذر تحميل الحسابات."); setState(current => current?.year === year && current?.month === (month ? Number(month) : null) && current?.currency === currency && current?.clientId === clientId ? current : null); } }).finally(() => { if (!controller.signal.aborted) setLoadedRequest(`${query}:${reload}`); });
     return () => controller.abort();
-  }, [query, reload, applyLedgerState]);
+  }, [query, reload, applyLedgerState, clientRevision, busy, year, month, currency, clientId]);
 
   async function send(body: Record<string, unknown>) {
     if (mutationLock.current) return false;
+    directoryLoad.current?.abort();
     mutationLock.current = true; setBusy(true); setError("");
     const target = query;
     try {
@@ -307,7 +312,7 @@ export function ClientLedgerPanel({ initialTab, showToast, onOpenInvoice, onOpen
       {state.importInfo && <details className={styles.importInfo}><summary><Info size={16} />مصدر الأرصدة وملاحظات المطابقة<span>{state.importInfo.clients} عميل · {state.importInfo.rows} حركة</span></summary><div><p>تم استيراد الأرصدة من {state.importInfo.sourceFile}. عدد الفواتير القديمة المستبعدة من الحساب: {state.importInfo.excludedInvoices}.</p>{state.importInfo.notes.map((note, index) => <p key={index}>{note}</p>)}</div></details>}
     </>}
 
-    {treasuryEntry?.treasuryEntryId && <LedgerTreasuryEditor transactionId={treasuryEntry.id} clientId={treasuryEntry.clientId} treasuryEntryId={treasuryEntry.treasuryEntryId} onClose={() => setTreasuryEntry(null)} onSaved={() => { setTreasuryEntry(null); setReload(value => value + 1); showToast("تم تعديل الحركة في الخزنة وتحديث كشف حساب العميل."); }} />}
+    {treasuryEntry?.treasuryEntryId && <LedgerTreasuryEditor clientOptions={state?.accounts.map(account => ({id: account.clientId, name: account.name}))} transactionId={treasuryEntry.id} clientId={treasuryEntry.clientId} treasuryEntryId={treasuryEntry.treasuryEntryId} onClose={() => setTreasuryEntry(null)} onSaved={() => { setTreasuryEntry(null); setReload(value => value + 1); showToast("تم تعديل الحركة في الخزنة وتحديث كشف حساب العميل."); }} />}
 
     {descriptionDraft && <LedgerDialog title="تعديل بيانات الحركة" subtitle={selected?.name} busy={busy} onClose={() => { setDescriptionDraft(null); setDescriptionConflict(false); setError(""); }}>
       <form className={`${styles.form} ${styles.descriptionForm}`} onSubmit={event => { event.preventDefault(); void saveDescription(); }}>

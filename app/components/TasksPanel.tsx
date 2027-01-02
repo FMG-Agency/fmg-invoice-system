@@ -128,7 +128,7 @@ function TaskModal({ eyebrow, title, description, onClose, children }: { eyebrow
   </div>;
 }
 
-export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToast:(message:string)=>void}) {
+export function TasksPanel({standard=false,showToast,clientRevision=""}:{standard?:boolean;showToast:(message:string)=>void;clientRevision?:string}) {
   const [month,setMonth]=useState(()=>{const now=cairoLocalParts();return now.year+"-"+now.month;});
   const [listView,setListView]=useState(!standard);
   return <>
@@ -139,11 +139,11 @@ export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToa
       </div>}
       {!listView ? <label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label> : <p>Today by default · oldest assignments first · Cairo time</p>}
     </div>
-    <TaskWorkspace key={listView?"task-list":(standard?"plans":"all")+month} month={listView?"":month} listView={listView} combined={!standard} showToast={showToast}/>
+    <TaskWorkspace key={listView?"task-list":(standard?"plans":"all")+month} month={listView?"":month} listView={listView} combined={!standard} showToast={showToast} clientRevision={clientRevision}/>
   </>;
 }
 
-export function TaskWorkspace({month,showToast,plan,combined=false,listView=false}:{listView?:boolean;combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
+export function TaskWorkspace({month,showToast,plan,combined=false,listView=false,clientRevision=""}:{clientRevision?:string;listView?:boolean;combined?:boolean;month:string;showToast:(message:string)=>void;plan?:{clientId:number;year:number;month:number;part:1|2;startAt:string;deadlineAt:string;designerId:number;title:string;close:()=>void;save:(request:Promise<Response>,message:string)=>Promise<void>}}) {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const endpoint=listView?"/api/tasks?view=list":month?"/api/tasks?month="+month+(combined?"&view=all":""):"/api/tasks";
   const [state, setState] = useState<TasksState>(emptyState);
@@ -436,7 +436,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
         <footer><button type="button" className={styles.cancelButton} disabled={saving} onClick={()=>setRejection(null)}>Cancel</button><button className={styles.saveButton} disabled={saving || revisionNote.trim().length<3}>Reject and send changes</button></footer>
       </form>
     </TaskModal>}
-    {planOpen && <PlanTaskLauncher showToast={showToast} close={()=>setPlanOpen(false)}/>}
+    {planOpen && <PlanTaskLauncher showToast={showToast} close={()=>setPlanOpen(false)} clientRevision={clientRevision}/>}
     {createOpen && <TaskModal eyebrow={editing?"EDIT TASK":"ASSIGN NEW WORK"} title={editing?"Edit task":"Create a detailed task"} description={editing ? "Update the task brief, notes, grid and schedule. Existing deliveries stay recorded." : state.role === "account_manager" ? "Account Managers can assign to the team, excluding administrators and Operation Managers." : "Choose any internal user, define the work, and set an exact start and deadline."} onClose={() => {if(!saving && !timingBusy){setCreateOpen(false);plan?.close();}}}>
       <form className={styles.taskForm} onSubmit={(event) => void createTask(event)}>
         <div className={styles.formGrid}>
@@ -506,7 +506,7 @@ function PlanCalendar({month,tasks,loading,onOpen}:{month:string;tasks:AgencyTas
   </section>;
 }
 
-function PlanTaskLauncher({showToast,close}:{showToast:(message:string)=>void;close:()=>void}) {
+function PlanTaskLauncher({showToast,close,clientRevision=""}:{showToast:(message:string)=>void;close:()=>void;clientRevision?:string}) {
   const now=cairoLocalParts();
   const [month,setMonth]=useState(now.year+"-"+now.month);
   const [clientId,setClientId]=useState(0);
@@ -515,19 +515,30 @@ function PlanTaskLauncher({showToast,close}:{showToast:(message:string)=>void;cl
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [editing,setEditing]=useState(false);
+  const loadedWorkspace=useRef("");
   const [year,monthNumber]=month.split("-").map(Number);
   useEffect(()=>{
-    let active=true;
-    setLoading(true);setError("");
-    fetch("/api/client-portal?year="+year+"&clientId="+clientId,{cache:"no-store"})
+    const controller=new AbortController();
+    const workspace=clientId+"/"+year;
+    queueMicrotask(()=>{
+      if(controller.signal.aborted)return;
+      if(loadedWorkspace.current!==workspace)setLoading(true);
+      setError("");
+    });
+    fetch("/api/client-portal?year="+year+"&clientId="+clientId,{cache:"no-store",signal:controller.signal})
       .then(async response=>{
         const data=await response.json() as ClientPortalState & {error?:string};
         if(!response.ok) throw new Error(data.error || "Could not load client plans.");
-        if(active){setPortal(data);if(!clientId && data.client)setClientId(data.client.id);}
-      }).catch(error=>{if(active)setError(error instanceof Error?error.message:"Could not load plans.");})
-      .finally(()=>{if(active)setLoading(false);});
-    return ()=>{active=false;};
-  },[clientId,year]);
+        if(!controller.signal.aborted){
+          const directoryOnly=loadedWorkspace.current===workspace && data.client?.id===clientId;
+          loadedWorkspace.current=workspace;
+          setPortal(current=>directoryOnly && current?{...current,clients:data.clients,client:data.client}:data);
+          if(!clientId && data.client)setClientId(data.client.id);
+        }
+      }).catch(error=>{if(!controller.signal.aborted)setError(error instanceof Error?error.message:"Could not load plans.");})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>{controller.abort();};
+  },[clientId,year,clientRevision]);
   const client=portal?.clients.find(item=>item.id===clientId);
   const schedule=portal?.planning?.schedules.find(item=>item.slot===[clientId,year,monthNumber,part].join("/"));
   if(editing && client && portal?.planning) return <TaskWorkspace month={month} showToast={showToast} plan={{

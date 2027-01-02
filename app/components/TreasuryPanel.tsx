@@ -72,7 +72,7 @@ function TransferHistory({state,transfers,month,busy,showToast,onCancel,onEdit,o
   <section className={styles.filteredSummary} aria-label="إجمالي التحويلات الظاهرة" aria-live="polite" aria-atomic="true"><div className={styles.filteredSummaryHeading}><strong>إجمالي التحويلات الظاهرة</strong><span>{shownActive.length} مسجّل · {rows.length-shownActive.length} ملغى</span></div><dl><div><dt>إجمالي المسجّل · EGP</dt><dd><bdi>{money(shownTransferredCents)}</bdi></dd></div></dl><p>التحويلات الملغاة مستبعدة. التحويل الداخلي لا يغيّر إجمالي رصيد الخزنة.</p></section>
  </div>;
 }
-export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
+export function TreasuryPanel({showToast,clientRevision=''}:{showToast:(text:string)=>void;clientRevision?:string}) {
  const amountId=useId();
  const[month,setMonth]=useState(today().slice(0,7)),[state,setState]=useState<TreasuryState|null>(null),[loadedRequest,setLoadedRequest]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0);
  const[draft,setDraft]=useState<Draft|null>(null),[opening,setOpening]=useState<OpeningDraft|null>(null);
@@ -81,9 +81,37 @@ export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
  const[ledgerTab,setLedgerTab]=useState<'entries'|'transfers'>('entries');
  const[query,setQuery]=useState(''),[kind,setKind]=useState<string[]>([]),[category,setCategory]=useState<string[]>([]),[subcategory,setSubcategory]=useState<string[]>([]),[method,setMethod]=useState<string[]>([]);
  const activeMonth=useRef(month),mutationLock=useRef(false);const loading=loadedRequest!==month+':'+reload;
- useEffect(()=>{const controller=new AbortController();activeMonth.current=month;fetch('/api/treasury?month='+month,{signal:controller.signal,cache:'no-store'}).then(async r=>{const data=await r.json() as TreasuryState & {error?:string};if(!r.ok)throw new Error(data.error||'تعذر تحميل الخزنة');return data;}).then(data=>{if(!controller.signal.aborted){setState(data);setError('');setCategory([]);setSubcategory([]);setKind([]);setMethod([]);setQuery('');}}).catch(e=>{if(!controller.signal.aborted){setError(e.message);setState(null);}}).finally(()=>{if(!controller.signal.aborted)setLoadedRequest(month+':'+reload);});return()=>controller.abort();},[month,reload]);
+ const directoryLoad=useRef<AbortController|null>(null),loadedDirectoryRequest=useRef<string|null>(null);
+ const loadedFinancialRequest=useRef<string|null>(null);
+ useEffect(()=>{
+  const financialRequest=month+':'+reload;
+  const requestKey=financialRequest+':'+clientRevision;
+  if(busy||loadedDirectoryRequest.current===requestKey)return;
+  const directoryOnly=loadedFinancialRequest.current===financialRequest;
+  const controller=new AbortController();
+  directoryLoad.current=controller;
+  const changedMonth=activeMonth.current!==month;
+  activeMonth.current=month;
+  fetch('/api/treasury?month='+month,{signal:controller.signal,cache:'no-store'}).then(async r=>{
+   const data=await r.json() as TreasuryState & {error?:string};
+   if(!r.ok)throw new Error(data.error||'تعذر تحميل الخزنة');
+   return data;
+  }).then(data=>{
+   if(controller.signal.aborted)return;
+   loadedDirectoryRequest.current=requestKey;
+   loadedFinancialRequest.current=financialRequest;
+   // Refresh names/options without advancing a draft's financial snapshot or
+   // concurrency version. Explicit month/reload requests still replace it all.
+   setState(current=>directoryOnly&&current?.month===month?{...current,clients:data.clients,orders:data.orders}:data);setError('');
+   if(changedMonth){setCategory([]);setSubcategory([]);setKind([]);setMethod([]);setQuery('');}
+  }).catch(e=>{
+   if(!controller.signal.aborted){setError(e.message);setState(current=>current?.month===month?current:null);}
+  }).finally(()=>{if(!controller.signal.aborted)setLoadedRequest(month+':'+reload);});
+  return()=>controller.abort();
+ },[month,reload,clientRevision,busy]);
  async function send(body:Record<string,unknown>,expectedVersion?:number) {
   if(mutationLock.current)return false;
+  directoryLoad.current?.abort();
   mutationLock.current=true;setBusy(true);setError('');const target=month;
   try{
    const response=await fetch('/api/treasury',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,month,version:expectedVersion??state?.version??0})});
@@ -104,6 +132,7 @@ export function TreasuryPanel({showToast}:{showToast:(text:string)=>void}) {
  async function reloadTransferOriginal(mode:'edit'|'delete') {
   const id=mode==='edit'?transferDraft?.id:deleteTransfer?.transfer.id;
   if(!id||mutationLock.current)return;
+  directoryLoad.current?.abort();
   mutationLock.current=true;setBusy(true);setError('');const target=month;
   try{
    const response=await fetch('/api/treasury?month='+target,{cache:'no-store'});

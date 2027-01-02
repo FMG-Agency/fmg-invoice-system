@@ -29,6 +29,9 @@ before(async()=>{
  export {GET as stateGET,POST as statePOST} from './app/api/state/route';
  export {GET as contractGET} from './app/api/clients/[clientId]/contract/route';
  export {GET as ledgerGET,POST as ledgerPOST} from './app/api/client-ledger/route';
+ export {GET as treasuryGET} from './app/api/treasury/route';
+ export {GET as productionGET} from './app/api/production/route';
+ export {GET as portalGET,POST as portalPOST} from './app/api/client-portal/route';
  export {ensureClientEngagementDatabase} from './app/lib/client-engagement-store';
  export {clientTrialDates,retainerFeeForMonth} from './app/lib/client-engagement';
  export {database,closeDirectoryFixture} from './app/lib/database';`,resolveDir:process.cwd()},outfile:'work/client-directory-test.mjs',bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'isolated-directory-services',setup(b){
@@ -89,6 +92,7 @@ test('client directory saves typed profiles, private contracts and synchronized 
   [6,'directory-marketing','Client Marketing',retainer.id,['client_portal']],
   [7,'directory-other-owner','Client Owner',other.id,['client_portal']],
   [8,'directory-no-access','Team Member',null,['tasks']],
+  [9,'directory-manager','Account Manager',null,['client_portal','production']],
  ];
  const cookies={};
  for(const [id,username,role,clientId,permissions] of people){
@@ -97,6 +101,47 @@ test('client directory saves typed profiles, private contracts and synchronized 
  }
  const download=(id,cookie=admin)=>app.contractGET(req(`/api/clients/${id}/contract`,cookie),{params:Promise.resolve({clientId:String(id)})});
  const source=async id=>db.prepare('SELECT * FROM clients WHERE id=?').bind(id).first();
+
+ await t.test('new clients immediately share one directory across treasury, ledger and work-order options while portal scope remains enforced',async()=>{
+  const get=async(handler,url,cookie=admin)=>{const response=await handler(req(url,cookie));assert.equal(response.status,200,await response.clone().text());return response.json();};
+  const treasuryBefore=await get(app.treasuryGET,'/api/treasury?month=2027-01');
+  const movementsBefore=await db.prepare('SELECT (SELECT COUNT(*) FROM documents) documents,(SELECT COUNT(*) FROM client_financial_transactions) transactions,(SELECT COUNT(*) FROM treasury_entries) treasury').first();
+  const added=[];
+  for(const lifecycleStatus of ['active','prospect','inactive']){
+   const client=await create({name:`New shared ${lifecycleStatus}`,ownerName:'Directory owner',phone:'01007770000',clientType:'project',lifecycleStatus});
+   added.push(client);
+   assert.equal(client.lifecycleStatus,lifecycleStatus,'An explicitly selected lifecycle status is preserved');
+   assert.equal(await db.prepare('SELECT 1 FROM client_ledger_profiles WHERE client_id=?').bind(client.id).first(),null,'Creating a client does not require a duplicate financial profile');
+  }
+  const treasury=await get(app.treasuryGET,'/api/treasury?month=2027-01');
+  const ledger=await get(app.ledgerGET,'/api/client-ledger?year=2027&currency=EGP');
+  const production=await get(app.productionGET,'/api/production');
+  const refreshed=await state();
+  for(const client of added){
+   assert.ok(!treasuryBefore.clients.some(row=>row.id===client.id));
+   assert.equal(treasury.clients.find(row=>row.id===client.id)?.name,client.name);
+   assert.equal(production.clients.find(row=>row.id===client.id)?.name,client.name);
+   assert.equal(refreshed.clients.find(row=>row.id===client.id)?.name,client.name,'Invoice and quotation selectors use the same refreshed directory');
+   const account=ledger.accounts.find(row=>row.clientId===client.id);
+   assert.ok(account,'The account exists without a separate ledger profile');
+   assert.equal(account.status,client.lifecycleStatus);
+   assert.equal(account.balanceCents,0);
+   assert.equal(account.entryCount,0);
+  }
+  assert.equal(treasury.closingCents,treasuryBefore.closingCents);
+  assert.deepEqual(await db.prepare('SELECT (SELECT COUNT(*) FROM documents) documents,(SELECT COUNT(*) FROM client_financial_transactions) transactions,(SELECT COUNT(*) FROM treasury_entries) treasury').first(),movementsBefore,'Showing a client creates no financial movements');
+  const portal=await get(app.portalGET,'/api/client-portal?year=2027');
+  assert.ok(portal.clients.some(row=>row.id===added[0].id),'Active clients appear in the administrator portal list');
+  assert.ok(added.slice(1).every(client=>!portal.clients.some(row=>row.id===client.id)),'Prospect and inactive clients stay outside active-only portal lists');
+  const manager=cookies['directory-manager'];
+  const unassigned=await get(app.portalGET,'/api/client-portal?year=2027',manager);
+  assert.ok(!unassigned.clients.some(row=>row.id===added[0].id),'Creating a client does not grant an unrelated manager access');
+  const assigned=await app.portalPOST(req('/api/client-portal',admin,{action:'manager',clientId:added[0].id,managerId:9,year:2027}));
+  assert.equal(assigned.status,200,await assigned.clone().text());
+  const scoped=await get(app.portalGET,'/api/client-portal?year=2027',manager);
+  assert.deepEqual(scoped.clients.map(row=>row.id),[added[0].id],'The manager sees only their explicitly assigned active client');
+  assert.equal((await app.treasuryGET(req('/api/treasury?month=2027-01',cookies['directory-owner']))).status,403,'Client portal logins cannot load internal treasury client options');
+ });
 
  await t.test('retainer fields and the private attachment survive refresh without exposing storage keys',async()=>{
   retainer=await refresh(retainer.id);

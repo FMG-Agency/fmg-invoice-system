@@ -1,7 +1,7 @@
 "use client";
 
 import { Eye, Building2, Check, KeyRound, Pencil, Plus, ShieldCheck, UserCog, UserRound, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ACCESS_PERMISSIONS, CONTENT_CREATOR_PERMISSIONS, ACCOUNT_MANAGER_PERMISSIONS, OPERATION_MANAGER_PERMISSIONS, PRODUCTION_MANAGER_PERMISSIONS, type AccessPermission } from "../lib/permissions";
 import {CLIENT_ROLES} from '../lib/client-access';
 import type { ManagedUser } from "../types";
@@ -62,7 +62,7 @@ function AccessModal({ title, description, onClose, children }: { title: string;
   </div>;
 }
 
-export function AccessPanel({ showToast }: { showToast: (message: string) => void }) {
+export function AccessPanel({ showToast, clientRevision = "" }: { showToast: (message: string) => void; clientRevision?: string }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [clients, setClients] = useState<ClientOption[]>([]);
@@ -77,23 +77,31 @@ export function AccessPanel({ showToast }: { showToast: (message: string) => voi
   const [activeGroup, setActiveGroup] = useState<AccountGroup>("employees");
   const [modalGroup, setModalGroup] = useState<AccountGroup>("employees");
   const [draft, setDraft] = useState<UserDraft>(accountManagerDraft);
+  const loadedClientRevision = useRef<string | null>(null);
+  const directoryLoad = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/users", { cache: "no-store" })
+    if (saving || loadedClientRevision.current === clientRevision) return;
+    const controller = new AbortController();
+    directoryLoad.current = controller;
+    void fetch("/api/users", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const result = await response.json() as { users?: ManagedUser[]; employees?: EmployeeOption[]; clients?: ClientOption[]; error?: string };
         if (!response.ok) throw new Error(result.error || "Could not load users.");
-        if (!cancelled) { setUsers(result.users ?? []); setEmployees(result.employees ?? []); setClients(result.clients ?? []); }
+        if (!controller.signal.aborted) {
+          if (loadedClientRevision.current === null) { setUsers(result.users ?? []); setEmployees(result.employees ?? []); }
+          loadedClientRevision.current = clientRevision;
+          setClients(result.clients ?? []);
+        }
       })
       .catch((error: unknown) => {
-        if (!cancelled) showToast(error instanceof Error ? error.message : "Could not load users.");
+        if (!controller.signal.aborted) showToast(error instanceof Error ? error.message : "Could not load users.");
       })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-    // Loading is tied to mounting this admin-only page.
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); };
+    // Keep open user forms intact while refreshing the shared client directory.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clientRevision, saving]);
 
   const clientUsers = useMemo(() => users.filter(isClientAccount), [users]);
   const employeeUsers = useMemo(() => users.filter((user) => !isClientAccount(user)), [users]);
@@ -162,6 +170,7 @@ export function AccessPanel({ showToast }: { showToast: (message: string) => voi
     const submittedDraft: UserDraft = modalGroup === "clients"
       ? { ...draft, permissions: ["client_portal"], employeeId: null }
       : { ...draft, clientId: null };
+    directoryLoad.current?.abort();
     setSaving(true);
     try {
       const response = await fetch("/api/users", {

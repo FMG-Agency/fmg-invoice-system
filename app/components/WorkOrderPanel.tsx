@@ -541,7 +541,8 @@ function UnlinkInvoiceModal({ order, saving, onClose, onUnlink }: {
   </div>;
 }
 
-export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoice, initialOrderId }: {
+export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoice, initialOrderId, clientRevision = "" }: {
+  clientRevision?: string;
   initialOrderId?: number | null;
   showToast: (message: string) => void;
   onWorkspaceChanged?: () => Promise<void>;
@@ -569,28 +570,36 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   const [productionDraft, setProductionDraft] = useState<ProductionDraft>(blankProductionDraft);
   const [adminDraft, setAdminDraft] = useState<OperationDraft | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
+  const loadedClientRevision = useRef<string | null>(null);
+  const directoryLoad = useRef<AbortController | null>(null);
+  const initialOrderHandled = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/production", { cache: "no-store" }).then(async (response) => {
+    if (saving || loadedClientRevision.current === clientRevision) return;
+    const controller = new AbortController();
+    directoryLoad.current = controller;
+    void fetch("/api/production", { cache: "no-store", signal: controller.signal }).then(async (response) => {
       const result = await response.json() as ProductionState | { error?: string };
       if (!response.ok) throw new Error("error" in result && result.error ? result.error : "Could not load production work orders.");
-      if (!cancelled) {
+      if (!controller.signal.aborted) {
         const next = result as ProductionState;
-        setState(next);
-        if (initialOrderId) {
+        const directoryOnly = loadedClientRevision.current !== null;
+        loadedClientRevision.current = clientRevision;
+        setState(current => directoryOnly ? { ...current, clients: next.clients } : next);
+        if (!initialOrderHandled.current && initialOrderId) {
           const linked = next.orders.find((order) => order.id === initialOrderId);
           if (linked) { setSearchQuery(linked.code); setExpandedOrderIds([linked.id]); setPreviewOrder(linked); }
           else showToast("The linked work order is unavailable or outside your account access.");
         }
+        initialOrderHandled.current = true;
       }
     }).catch((error: unknown) => {
-      if (!cancelled) showToast(error instanceof Error ? error.message : "Could not load production work orders.");
-    }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-    // Loading is tied to mounting this permission-protected page.
+      if (!controller.signal.aborted) showToast(error instanceof Error ? error.message : "Could not load production work orders.");
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); };
+    // Refresh reference data without reopening the initial order or resetting drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clientRevision, saving]);
 
   useEffect(() => {
     if (!previewOrder || !workspaceActive) return;
@@ -647,6 +656,7 @@ export function WorkOrderPanel({ showToast, onWorkspaceChanged, onOpenDraftInvoi
   }
 
   async function mutate(body: Record<string, unknown>) {
+    directoryLoad.current?.abort();
     setSaving(true);
     try {
       const response = await fetch("/api/production", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

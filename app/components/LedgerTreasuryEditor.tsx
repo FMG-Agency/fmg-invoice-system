@@ -43,9 +43,10 @@ function validDate(date: string) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
 
-export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId, onClose, onSaved }: {
+export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId, onClose, onSaved, clientOptions }: {
   transactionId: number; clientId: number; treasuryEntryId: string;
   onClose: () => void; onSaved: () => void;
+  clientOptions?: {id: number; name: string}[];
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mutationLock = useRef(false);
@@ -179,7 +180,7 @@ export function LedgerTreasuryEditor({ transactionId, clientId, treasuryEntryId,
           <section className={styles.section} aria-label="ربط الحركة بحساب العميل">
             <div className={styles.sectionHeading}><span>02</span><div><h3>العميل وأمر الشغل</h3><p>حدد الحساب المرتبط بالحركة وكيف تظهر فيه.</p></div></div>
             <div className={styles.grid}>
-              <label>العميل<select value={draft.clientId} onChange={event => change({ clientId: event.target.value, workOrderId: "" })}><option value="">بدون ربط بعميل</option>{context.state.clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
+              <label>العميل<select value={draft.clientId} onChange={event => change({ clientId: event.target.value, workOrderId: "" })}><option value="">بدون ربط بعميل</option>{(clientOptions ?? context.state.clients).map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
               <label>أمر الشغل<select value={draft.workOrderId} onChange={event => { const order = context.state.orders.find(item => String(item.id) === event.target.value); change({ workOrderId: event.target.value, ...(order ? { clientId: String(order.clientId) } : {}) }); }}><option value="">بدون ربط بأمر شغل</option>{context.state.orders.filter(order => !draft.clientId || String(order.clientId) === draft.clientId).map(order => <option key={order.id} value={order.id}>WO-{String(order.id).padStart(4, "0")} · {order.name}</option>)}</select></label>
               <label className={styles.wide}>اسم الطرف / المستفيد<input maxLength={200} value={draft.party} onChange={event => change({ party: event.target.value })} placeholder="اختياري" /></label>
             </div>

@@ -217,26 +217,43 @@ export function ClientPortalShell({ roleLabel="Client Portal", userId, displayNa
   </div>;
 }
 
-export function ClientPortalAdmin({ showToast }: { showToast: (message: string) => void }) {
+export function ClientPortalAdmin({ showToast, clientRevision = "" }: { showToast: (message: string) => void; clientRevision?: string }) {
   const [state, setState] = useState<ClientPortalState | null>(null);
   const [clientId, setClientId] = useState(0);
   const [year, setYear] = useState(currentYear());
   const [month, setMonth] = useState(currentMonth());
   const [loading, setLoading] = useState(true);
   const activeWorkspace = useRef(`${clientId}/${year}`);
+  const directoryLoad = useRef<AbortController | null>(null);
+  const loadedClientQuery = useRef<string | null>(null);
+  const [pendingSaves, setPendingSaves] = useState(0);
 
   useEffect(() => {
     activeWorkspace.current = `${clientId}/${year}`;
-    let active = true;
+    const revision = `${clientId}/${year}/${clientRevision}`;
+    if (pendingSaves || loadedClientQuery.current === revision) return;
+    const controller = new AbortController();
+    directoryLoad.current = controller;
     const query = new URLSearchParams({ year: String(year) });
     if (clientId) query.set("clientId", String(clientId));
-    void fetch(`/api/client-portal?${query}`, { cache: "no-store" }).then(portalJson).then((result) => {
-      if (!active) return;
-      setState(result);
+    void fetch(`/api/client-portal?${query}`, { cache: "no-store", signal: controller.signal }).then(portalJson).then((result) => {
+      if (controller.signal.aborted) return;
+      const directoryOnly = loadedClientQuery.current?.startsWith(`${clientId}/${year}/`) && result.client?.id === clientId;
+      loadedClientQuery.current = revision;
+      setState(current => directoryOnly && current?.client ? {
+        ...current,
+        clients: result.clients,
+        client: result.client ? {
+          ...result.client,
+          // A directory refresh must not replace a logo upload or reset plan editors.
+          portalLogoAvailable: current.client.portalLogoAvailable,
+          portalLogoUpdatedAt: current.client.portalLogoUpdatedAt,
+        } : current.client,
+      } : result);
       if (result.client && result.client.id !== clientId) setClientId(result.client.id);
-    }).catch((error: unknown) => active && showToast(error instanceof Error ? error.message : "Could not load client plans.")).finally(() => active && setLoading(false));
-    return () => { active = false; };
-  }, [clientId, showToast, year]);
+    }).catch((error: unknown) => !controller.signal.aborted && showToast(error instanceof Error ? error.message : "Could not load client plans.")).finally(() => !controller.signal.aborted && setLoading(false));
+    return () => { controller.abort(); };
+  }, [clientId, clientRevision, pendingSaves, showToast, year]);
 
   const monthPlans = useMemo(() => state?.plans.filter((plan) => plan.month === month) ?? [], [month, state]);
   const selectedClient = state?.clients.find((client) => client.id === clientId) ?? state?.client;
@@ -244,6 +261,8 @@ export function ClientPortalAdmin({ showToast }: { showToast: (message: string) 
 
   async function updateState(request: Promise<Response>, success: string) {
     const workspace = `${clientId}/${year}`;
+    directoryLoad.current?.abort();
+    setPendingSaves(count => count + 1);
     try {
       const result = await request.then(portalJson);
       if (activeWorkspace.current === workspace) setState(result);
@@ -251,6 +270,8 @@ export function ClientPortalAdmin({ showToast }: { showToast: (message: string) 
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not update the client portal.");
       throw error;
+    } finally {
+      setPendingSaves(count => count - 1);
     }
   }
 
