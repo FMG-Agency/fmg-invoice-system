@@ -22,7 +22,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientPortalState, AgencyTask, TaskGridCell, TaskReference, TasksState } from "../types";
 import { emptyTaskTiming, parseTaskTiming, type TaskTiming } from "../lib/task-timing";
-import { defaultTaskListScope, personalTask, selectTaskList, type TaskListScope, type TaskListStatus } from "../lib/task-list";
+import { cairoTaskToday, defaultTaskListScope, personalTask, selectTaskList, type TaskListScope, type TaskListStatus } from "../lib/task-list";
 import { TaskTimingFields } from "./TaskTimingFields";
 import styles from "./TasksPanel.module.css";
 
@@ -133,10 +133,10 @@ export function TasksPanel({standard=false,showToast}:{standard?:boolean;showToa
   return <>
     <div className={styles.viewToolbar}>
       {!standard && <div className={styles.viewChoices} role="group" aria-label="Task view">
-        <button type="button" aria-pressed={listView} onClick={()=>setListView(true)}><ListOrdered size={17}/>Task list <small>All dates</small></button>
+        <button type="button" aria-pressed={listView} onClick={()=>setListView(true)}><ListOrdered size={17}/>Task list <small>By date</small></button>
         <button type="button" aria-pressed={!listView} onClick={()=>setListView(false)}><CalendarDays size={17}/>Monthly view</button>
       </div>}
-      {!listView ? <label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label> : <p>Every month together · oldest assignments first</p>}
+      {!listView ? <label className={styles.monthPicker}>Task month<input type="month" min="2020-01" max="2100-12" value={month} onChange={event=>{if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value);}}/></label> : <p>Today by default · oldest assignments first · Cairo time</p>}
     </div>
     <TaskWorkspace key={listView?"task-list":(standard?"plans":"all")+month} month={listView?"":month} listView={listView} combined={!standard} showToast={showToast}/>
   </>;
@@ -154,6 +154,14 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
   const [sortDirection,setSortDirection]=useState<"asc"|"desc">(listView?"asc":"desc");
   const [listScope,setListScope]=useState<TaskListScope|null>(null);
   const [listStatus,setListStatus]=useState<TaskListStatus>("all");
+  // A null selection follows today's Cairo date, including after midnight polling.
+  // Explicit historical filters stay in place until the user chooses Today.
+  const [listPeriod,setListPeriod]=useState<{month:string;day:string}|null>(null);
+  const today=state.currentDate || cairoTaskToday();
+  const listMonth=listPeriod?.month ?? today.slice(0,7);
+  const listDay=listPeriod?.day ?? today;
+  const daysInListMonth=new Date(Date.UTC(Number(listMonth.slice(0,4)),Number(listMonth.slice(5,7)),0)).getUTCDate();
+  const listPeriodLabel=new Intl.DateTimeFormat("en-GB",{timeZone:"UTC",...(listDay?{day:"2-digit" as const}:{}),month:"long",year:"numeric"}).format(new Date(`${listDay || listMonth+"-01"}T12:00:00Z`));
   const ownerScope=listScope??defaultTaskListScope(state.role);
   const [preview,setPreview]=useState<string|null>(null);
   const [rejection,setRejection]=useState<{taskId:number;userId:number;name:string}|null>(null);
@@ -270,7 +278,8 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     setDraft((current) => ({ ...current, references: current.references.map((reference, refIndex) => refIndex === index ? { ...reference, [key]: value } : reference) }));
   }
 
-  const ownedTasks = useMemo(() => selectTaskList(state.tasks,{userId:state.userId,scope:ownerScope,status:"all",kind:"all",order:"asc"}),[state.tasks,state.userId,ownerScope]);
+  const dateTasks = useMemo(() => selectTaskList(state.tasks,{userId:state.userId,scope:"all",status:"all",kind:"all",order:"asc",...(listView?{date:{month:listMonth,day:listDay}}:{})}),[state.tasks,state.userId,listView,listMonth,listDay]);
+  const ownedTasks = useMemo(() => selectTaskList(dateTasks,{userId:state.userId,scope:ownerScope,status:"all",kind:"all",order:"asc"}),[dateTasks,state.userId,ownerScope]);
   const stats = useMemo(() => {
     const currentDate = state.currentDate;
     const relevant = listView ? (ownerScope === "mine" ? ownedTasks.map(task=>personalTask(task,state.userId)) : ownedTasks) : state.role === "member" ? state.tasks.map(task=>personalTask(task,state.userId)) : state.tasks;
@@ -282,7 +291,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     };
   }, [state,listView,ownerScope,ownedTasks]);
 
-  const filteredTasks = useMemo(() => listView ? selectTaskList(state.tasks,{userId:state.userId,scope:ownerScope,status:listStatus,kind:kindFilter,order:sortDirection}) : state.tasks.filter((task) => {
+  const filteredTasks = useMemo(() => listView ? selectTaskList(dateTasks,{userId:state.userId,scope:ownerScope,status:listStatus,kind:kindFilter,order:sortDirection}) : state.tasks.filter((task) => {
     if(kindFilter==="plans"&&!task.planTask||kindFilter==="regular"&&task.planTask)return false;
     if(scope==="assigned")return task.status==="assigned";
     if(scope==="account_review")return task.status==="review"&&!task.creatorApproval;
@@ -292,7 +301,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     if (scope === "created") return task.createdByUserId === state.userId;
     if (scope === "submitted") return (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted";
     return true;
-  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope,state,kindFilter,sortDirection,listView,ownerScope,listStatus]);
+  }).sort((a,b)=>(sortDirection==="desc"?-1:1)*(a.createdAt.localeCompare(b.createdAt)||a.id-b.id)), [scope,state,kindFilter,sortDirection,listView,ownerScope,listStatus,dateTasks]);
 
   const dailyTasks = useMemo(() => state.tasks.filter((task) => taskTouchesDate(task, dailyDate) && (dailyEmployee === "all" || task.assignedUsers.some(a => a.id === Number(dailyEmployee)))).map(task => dailyEmployee === "all" ? task : personalTask(task, Number(dailyEmployee))), [dailyDate, dailyEmployee, state.tasks]);
   const dailyGroups = useMemo(() => {
@@ -327,7 +336,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
       setScope("all");setExpanded(current=>new Set(current).add(id));
       requestAnimationFrame(()=>workspaceRef.current?.querySelector(`[id="task-${id}"]`)?.scrollIntoView({block:"center",behavior:"smooth"}));
     }}/> : <section className={styles.hero}>
-      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>{listView?"Your work, in order.":"This month’s tasks, in one place."}</h2><p>{listView?"Regular tasks and monthly plans across all dates. Start with the oldest assignment, then work your way forward.":"Assign detailed work, keep every reference together, and measure delivery against the exact deadline."}</p></div>
+      <div className={styles.heroCopy}><span><CheckCircle2 size={14} /> FMG TASK FLOW</span><h2>{listView?"Your work, in order.":"This month’s tasks, in one place."}</h2><p>{listView?"Start with today’s assignments. Choose a month or day to revisit regular tasks and monthly plans, oldest first.":"Assign detailed work, keep every reference together, and measure delivery against the exact deadline."}</p></div>
       {state.canCreate && <div className={styles.assignActions}><button type="button" className={styles.createButton} onClick={openCreate}><Plus size={17} /> Assign a task</button><button type="button" className={styles.createButton} onClick={()=>setPlanOpen(true)}><CalendarDays size={17}/> Assign plan task</button></div>}
       <div className={styles.stats}>
         <article><span><UserRound size={18} /></span><div><small>{listView?"OPEN IN THIS LIST":"MY OPEN TASKS"}</small><strong>{stats.mine}</strong></div></article>
@@ -347,10 +356,10 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
     </section>}
 
     <section className={styles.taskPanel}>
-      <header><div><span>{listView?"YOUR TASK LIST":combined?"MONTHLY TASK WORKSPACE":month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{listView?(ownerScope==="created"?"Assigned by me":ownerScope==="mine"?"Assigned to me":"All task assignments"):combined?"Tasks · "+month:month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>{listView?"All dates included. Open any task to follow its details, delivery and reviews.":"Open a task to see its brief, grid direction, references, and submission status."}</p></div>{listView?<div className={styles.scopeFilters} role="group" aria-label="Task ownership">
-        <button type="button" aria-pressed={ownerScope==="mine"} className={ownerScope==="mine"?styles.activeFilter:""} onClick={()=>setListScope("mine")}>Assigned to me <span>{state.tasks.filter(task=>task.assignedUsers.some(a=>a.id===state.userId)).length}</span></button>
-        {(state.canCreate||state.tasks.some(task=>task.createdByUserId===state.userId))&&<button type="button" aria-pressed={ownerScope==="created"} className={ownerScope==="created"?styles.activeFilter:""} onClick={()=>setListScope("created")}>Assigned by me <span>{state.tasks.filter(task=>task.createdByUserId===state.userId).length}</span></button>}
-        {(state.canCreate||state.canViewDaily)&&<button type="button" aria-pressed={ownerScope==="all"} className={ownerScope==="all"?styles.activeFilter:""} onClick={()=>setListScope("all")}>All accessible <span>{state.tasks.length}</span></button>}
+      <header><div><span>{listView?"YOUR TASK LIST":combined?"MONTHLY TASK WORKSPACE":month?"MONTHLY PLANS":"TASK WORKSPACE"}</span><h2>{listView?(ownerScope==="created"?"Assigned by me":ownerScope==="mine"?"Assigned to me":"All task assignments"):combined?"Tasks · "+month:month?"Plan deliveries":state.canViewDaily ? "All task details" : "Your tasks"}</h2><p>{listView?"Filter by assignment date. Open any task to follow its details, delivery and reviews.":"Open a task to see its brief, grid direction, references, and submission status."}</p></div>{listView?<div className={styles.scopeFilters} role="group" aria-label="Task ownership">
+        <button type="button" aria-pressed={ownerScope==="mine"} className={ownerScope==="mine"?styles.activeFilter:""} onClick={()=>setListScope("mine")}>Assigned to me <span>{dateTasks.filter(task=>task.assignedUsers.some(a=>a.id===state.userId)).length}</span></button>
+        {(state.canCreate||state.tasks.some(task=>task.createdByUserId===state.userId))&&<button type="button" aria-pressed={ownerScope==="created"} className={ownerScope==="created"?styles.activeFilter:""} onClick={()=>setListScope("created")}>Assigned by me <span>{dateTasks.filter(task=>task.createdByUserId===state.userId).length}</span></button>}
+        {(state.canCreate||state.canViewDaily)&&<button type="button" aria-pressed={ownerScope==="all"} className={ownerScope==="all"?styles.activeFilter:""} onClick={()=>setListScope("all")}>All accessible <span>{dateTasks.length}</span></button>}
       </div>:<div className={styles.scopeFilters}>
         <button className={scope === "mine" ? styles.activeFilter : ""} onClick={() => setScope("mine")}>Assigned to me <span>{state.tasks.filter((task) => task.assignedUsers.some(a => a.id === state.userId)).length}</span></button>
         {state.canCreate && <button className={scope === "created" ? styles.activeFilter : ""} onClick={() => setScope("created")}>Created by me <span>{state.tasks.filter((task) => task.createdByUserId === state.userId).length}</span></button>}
@@ -360,9 +369,15 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
         <button className={scope === "submitted" ? styles.activeFilter : ""} onClick={() => setScope("submitted")}>Submitted <span>{state.tasks.filter((task) => (state.role === "member" ? personalTask(task,state.userId) : task).status === "submitted").length}</span></button>
       </div>}</header>
 
+      {listView&&<div className={styles.assignmentDates} role="group" aria-label="Assignment date filters">
+        <div className={styles.dateSummary}><CalendarDays size={19}/><div><small>ASSIGNMENT DATE · CAIRO</small><strong>{listPeriodLabel}</strong></div></div>
+        <label>Month<input aria-label="Assignment month" type="month" min="2020-01" max="2100-12" value={listMonth} onChange={event=>{if (/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)) setListPeriod({month:event.target.value,day:""});}}/></label>
+        <label>Day<select aria-label="Assignment day" value={listDay} onChange={event=>setListPeriod({month:listMonth,day:event.target.value})}><option value="">All days</option>{Array.from({length:daysInListMonth},(_,index)=>{const day=String(index+1).padStart(2,"0");return <option key={day} value={`${listMonth}-${day}`}>{day}</option>;})}</select></label>
+        <button type="button" aria-pressed={listDay===today} onClick={()=>setListPeriod(null)}>Today</button>
+      </div>}
       <div className={`${styles.dailyFilters} ${listView?styles.listFilters:""}`}>
         {listView&&<label>Status<select aria-label="Task status" value={listStatus} onChange={e=>setListStatus(e.target.value as TaskListStatus)}><option value="all">All statuses</option><option value="assigned">In progress</option><option value="review">Awaiting approvals</option><option value="account_review">1 · Account Manager review</option><option value="admin_review">2 · Administrator review</option><option value="submitted">Completed / delivered</option></select></label>}
-        <label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value as typeof kindFilter)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value as typeof sortDirection)}><option value="asc">Oldest first</option><option value="desc">Newest first</option></select></label><span className={listView?styles.listCount:undefined}><strong>{filteredTasks.length}</strong> tasks shown{listView?" · all dates":""}</span>
+        <label>Task type<select value={kindFilter} onChange={e=>setKindFilter(e.target.value as typeof kindFilter)}><option value="all">All tasks</option><option value="regular">Regular tasks</option><option value="plans">Monthly plan tasks</option></select></label><label>Order<select value={sortDirection} onChange={e=>setSortDirection(e.target.value as typeof sortDirection)}><option value="asc">Oldest first</option><option value="desc">Newest first</option></select></label><span className={listView?styles.listCount:undefined}><strong>{filteredTasks.length}</strong> tasks shown{listView?(listDay?" · selected day":" · selected month"):""}</span>
       </div>
       {loading ? <div className={styles.loading}><LoaderCircle size={28} /><strong>Loading tasks…</strong></div> : filteredTasks.length ? <div className={styles.taskList}>{filteredTasks.map((task,index) => {
         const open = expanded.has(task.id);
@@ -408,7 +423,7 @@ export function TaskWorkspace({month,showToast,plan,combined=false,listView=fals
             </footer>
           </div>}
         </article>;
-      })}</div> : <div className={styles.emptyTasks}><CheckCircle2 size={30} /><strong>No tasks in this view.</strong><span>Assigned work and completed submissions will appear here.</span></div>}
+      })}</div> : <div className={styles.emptyTasks}><CheckCircle2 size={30} /><strong>No tasks in this view.</strong><span>{listView?"Choose another assignment month or day, or adjust the status and task type filters.":"Assigned work and completed submissions will appear here."}</span></div>}
     </section>
 
     </>}

@@ -2,10 +2,10 @@ import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
-let defaultTaskListScope, personalTask, selectTaskList;
+let defaultTaskListScope, personalTask, selectTaskList, taskAssignmentDate, cairoTaskToday;
 before(async () => {
   const result = await build({ entryPoints: ['app/lib/task-list.ts'], bundle: true, platform: 'node', format: 'esm', write: false });
-  ({ defaultTaskListScope, personalTask, selectTaskList } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`));
+  ({ defaultTaskListScope, personalTask, selectTaskList, taskAssignmentDate, cairoTaskToday } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`));
 });
 
 const assignee = (id) => ({ id, displayName: `Employee ${id}`, roleLabel: 'Designer' });
@@ -124,4 +124,77 @@ test('empty and malformed legacy creation timestamps have deterministic ordering
   const tasks = [task(3), task(2, { createdAt: 'unknown' }), task(1, { createdAt: '' })];
   assert.deepEqual(ids(selectTaskList(tasks, options())), [1, 2, 3]);
   assert.deepEqual(selectTaskList([], options()), []);
+});
+
+test('assignment day and today use Cairo calendar boundaries independently of the browser timezone', () => {
+  assert.equal(taskAssignmentDate('2027-01-01 21:59:59'), '2027-01-01');
+  assert.equal(taskAssignmentDate('2027-01-01 22:00:00'), '2027-01-02');
+  assert.equal(taskAssignmentDate('2027-01-01T22:00:00Z'), '2027-01-02');
+  assert.equal(taskAssignmentDate('2027-01-02T00:00:00+02:00'), '2027-01-02');
+  assert.equal(cairoTaskToday(new Date('2026-12-31T22:00:00Z')), '2027-01-01');
+  assert.equal(taskAssignmentDate('unknown'), '');
+  assert.equal(taskAssignmentDate(''), '');
+  assert.equal(cairoTaskToday(new Date('invalid')), '');
+});
+
+test('Cairo assignment-day filtering observes summer daylight-saving time', () => {
+  assert.equal(taskAssignmentDate('2027-07-01 20:59:59'), '2027-07-01');
+  assert.equal(taskAssignmentDate('2027-07-01 21:00:00'), '2027-07-02');
+  assert.equal(cairoTaskToday(new Date('2027-07-01T21:00:00Z')), '2027-07-02');
+  const tasks = [task(1, { createdAt: '2027-07-01 20:59:59' }), task(2, { createdAt: '2027-07-01 21:00:00' })];
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date: { month: '2027-07', day: '2027-07-02' } }))), [2]);
+});
+
+test('today lists only assignments created on the selected Cairo day, regardless of start or deadline', () => {
+  const tasks = [
+    task(1, { createdAt: '2027-01-01 21:59:59', startAt: '2027-01-02T11:00:00', deadlineAt: '2027-01-02T20:00:00' }),
+    task(2, { createdAt: '2027-01-01 22:00:00', startAt: '2027-01-05T11:00:00', deadlineAt: '2027-01-05T20:00:00' }),
+    task(3, { createdAt: '2027-01-02 21:59:59' }),
+    task(4, { createdAt: '2027-01-02 22:00:00' }),
+    task(5, { createdAt: 'unknown' }),
+  ];
+  const date = { month: '2027-01', day: cairoTaskToday(new Date('2027-01-02T12:00:00Z')) };
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date }))), [2, 3]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date, order: 'desc' }))), [3, 2]);
+});
+
+test('month-only and specific-day filters include historical regular and monthly assignments with year boundaries', () => {
+  const tasks = [
+    task(1, { createdAt: '2026-11-30 22:00:00', planTask: true }),
+    task(2, { createdAt: '2026-12-15 10:00:00', planTask: false }),
+    task(3, { createdAt: '2026-12-31 21:59:59', planTask: true }),
+    task(4, { createdAt: '2026-12-31 22:00:00', planTask: false }),
+    task(5, { createdAt: '' }),
+  ];
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date: { month: '2026-12', day: '' } }))), [1, 2, 3]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date: { month: '2026-12', day: '2026-12-15' } }))), [2]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date: { month: '2027-01', day: '' } }))), [4]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date: { month: '2026-12', day: '2027-01-01' } }))), []);
+  assert.deepEqual(ids(selectTaskList(tasks, options())), [5, 1, 2, 3, 4]);
+});
+
+test('date filters compose with employee ownership, personal status and task kind', () => {
+  const tasks = [
+    task(1, { createdAt: '2026-12-15 10:00:00', planTask: true }),
+    task(2, { createdAt: '2026-12-15 10:01:00', planTask: true, submissions: [delivery(10)] }),
+    task(3, { createdAt: '2026-12-15 10:02:00', planTask: false }),
+    task(4, { createdAt: '2026-12-15 10:03:00', planTask: true, assignedUsers: [assignee(12)] }),
+    task(5, { createdAt: '2026-12-16 10:00:00', planTask: true }),
+  ];
+  const date = { month: '2026-12', day: '2026-12-15' };
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date, status: 'assigned', kind: 'plans' }))), [1]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date, status: 'review', kind: 'plans' }))), [2]);
+  assert.deepEqual(ids(selectTaskList(tasks, options({ date, status: 'assigned', kind: 'regular' }))), [3]);
+});
+
+test('AM date filters preserve assigned-by-me ownership and deterministic chronological order', () => {
+  const tasks = [
+    task(3, { createdAt: '2026-12-15 12:00:00', planTask: true, status: 'review' }),
+    task(2, { createdAt: '2026-12-15 11:00:00', planTask: true, status: 'review' }),
+    task(1, { createdAt: '2026-12-15 10:00:00', planTask: true, status: 'review', createdByUserId: 2, assignedUsers: [assignee(1)] }),
+    task(4, { createdAt: '2026-12-16 10:00:00', planTask: true, status: 'review' }),
+  ];
+  const filters = options({ userId: 1, scope: 'created', status: 'review', kind: 'plans', date: { month: '2026-12', day: '2026-12-15' } });
+  assert.deepEqual(ids(selectTaskList(tasks, filters)), [2, 3]);
+  assert.deepEqual(ids(selectTaskList(tasks, { ...filters, order: 'desc' })), [3, 2]);
 });

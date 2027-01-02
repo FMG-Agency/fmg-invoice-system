@@ -8,6 +8,7 @@ export type TaskListOptions = {
   status: TaskListStatus;
   kind: "all" | "regular" | "plans";
   order: "asc" | "desc";
+  date?: { month: string; day: string };
 };
 
 export function defaultTaskListScope(role: TasksState["role"]): TaskListScope {
@@ -33,8 +34,24 @@ function creationTime(value: string): number {
   // without an offset consistently so browser locale cannot change their order.
   const normalized = value.trim().replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T");
   const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
-  const parsed = Date.parse(zoned ? normalized : `${normalized}Z`);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Date.parse(zoned ? normalized : `${normalized}Z`);
+}
+
+const cairoDateFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+/** Calendar day in the agency timezone, including Cairo's daylight-saving time. */
+export function cairoTaskToday(now: Date = new Date()): string {
+  if (!Number.isFinite(now.getTime())) return "";
+  const parts = cairoDateFormatter.formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/** Assignment filters use creation time, never the task start or deadline. */
+export function taskAssignmentDate(createdAt: string): string {
+  return cairoTaskToday(new Date(creationTime(createdAt)));
 }
 
 function matchesStatus(task: AgencyTask, status: TaskListStatus): boolean {
@@ -46,14 +63,18 @@ function matchesStatus(task: AgencyTask, status: TaskListStatus): boolean {
 
 /** Filters the already-authorized API result; ownership and status stay separate. */
 export function selectTaskList(tasks: readonly AgencyTask[], options: TaskListOptions): AgencyTask[] {
-  const { userId, scope, status, kind, order } = options;
+  const { userId, scope, status, kind, order, date } = options;
   return tasks.filter((task) => {
     if (scope === "mine" && !task.assignedUsers.some((assignee) => assignee.id === userId)) return false;
     if (scope === "created" && task.createdByUserId !== userId) return false;
     if (kind === "plans" && !task.planTask || kind === "regular" && task.planTask) return false;
+    if (date && (date.month || date.day)) {
+      const assignedDate = taskAssignmentDate(task.createdAt);
+      if (!assignedDate || date.month && !assignedDate.startsWith(`${date.month}-`) || date.day && assignedDate !== date.day) return false;
+    }
     return matchesStatus(scope === "mine" ? personalTask(task, userId) : task, status);
   }).sort((a, b) => {
-    const comparison = creationTime(a.createdAt) - creationTime(b.createdAt) || a.id - b.id;
+    const comparison = (creationTime(a.createdAt) || 0) - (creationTime(b.createdAt) || 0) || a.id - b.id;
     return order === "desc" ? -comparison : comparison;
   });
 }
