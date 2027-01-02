@@ -91,7 +91,7 @@ function harness(monthly = false) {
   };
   render();
   if (!monthly) click('Assign a task');
-  return {select, button, click, change};
+  return {select, button, click, change, nodes, flush};
 }
 
 for (const monthly of [false, true]) {
@@ -115,6 +115,30 @@ for (const monthly of [false, true]) {
       form.change('Additional employee 1', id);
       assert.equal(form.select('Additional employee 1').props.value, id);
       assert.equal(form.select('Assign to').props.value, '', 'Choosing another employee must not silently choose the main employee');
+    }
+  });
+
+  test(`${kind}: each grid content type keeps its first selection independently`, () => {
+    const form = harness(monthly);
+    const gridToggle = form.nodes().find(node => node.type === 'input' && node.props.type === 'checkbox');
+    assert.ok(gridToggle, 'Instagram grid toggle exists');
+    gridToggle.props.onChange({target: {checked: true}});
+    form.flush();
+    const cells = () => form.nodes().filter(node => node.type === 'select' && /^Post \d+ content type$/.test(node.props['aria-label'] || ''));
+    assert.equal(cells().length, 9);
+    const expected = Array(9).fill('design');
+    for (const index of [0, 8, 4]) {
+      for (const value of ['video', 'carousel', 'design']) {
+        const field = cells()[index];
+        const target = {value};
+        const event = {target, currentTarget: target};
+        field.props.onChange(event);
+        target.value = field.props.value;
+        event.currentTarget = null;
+        form.flush();
+        expected[index] = value;
+        assert.deepEqual(cells().map(cell => cell.props.value), expected, 'Only the selected post changes after a single event');
+      }
     }
   });
 }

@@ -223,8 +223,10 @@ export function ClientPortalAdmin({ showToast }: { showToast: (message: string) 
   const [year, setYear] = useState(currentYear());
   const [month, setMonth] = useState(currentMonth());
   const [loading, setLoading] = useState(true);
+  const activeWorkspace = useRef(`${clientId}/${year}`);
 
   useEffect(() => {
+    activeWorkspace.current = `${clientId}/${year}`;
     let active = true;
     const query = new URLSearchParams({ year: String(year) });
     if (clientId) query.set("clientId", String(clientId));
@@ -241,9 +243,10 @@ export function ClientPortalAdmin({ showToast }: { showToast: (message: string) 
   const portalUsername = state?.clients.find((client) => client.id === clientId)?.portalUsername || "";
 
   async function updateState(request: Promise<Response>, success: string) {
+    const workspace = `${clientId}/${year}`;
     try {
       const result = await request.then(portalJson);
-      setState(result);
+      if (activeWorkspace.current === workspace) setState(result);
       showToast(success);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not update the client portal.");
@@ -258,8 +261,8 @@ export function ClientPortalAdmin({ showToast }: { showToast: (message: string) 
     </section>
 
     <section className={styles.adminControls}>
-      <label><span>Active clients ({state?.clients.length ?? 0})</span><select value={clientId || ""} onChange={(event) => { setLoading(true); setClientId(Number(event.target.value)); }}><option value="">Choose client</option>{state?.clients.map((client) => <option key={client.id} value={client.id}>{client.companyName || client.name}</option>)}</select></label>
-      <label><span>Year</span><select value={year} onChange={(event) => { setLoading(true); setYear(Number(event.target.value)); }}>{[...new Set([currentYear() - 1, currentYear(), currentYear() + 1, ...(state?.years ?? [])])].sort((left, right) => right - left).map((value) => <option key={value}>{value}</option>)}</select></label>
+      <label><span>Active clients ({state?.clients.length ?? 0})</span><select value={clientId || ""} onChange={(event) => { const value = Number(event.currentTarget.value); activeWorkspace.current = `${value}/${year}`; setLoading(true); setClientId(value); }}><option value="">Choose client</option>{state?.clients.map((client) => <option key={client.id} value={client.id}>{client.companyName || client.name}</option>)}</select></label>
+      <label><span>Year</span><select value={year} onChange={(event) => { const value = Number(event.currentTarget.value); activeWorkspace.current = `${clientId}/${value}`; setLoading(true); setYear(value); }}>{[...new Set([currentYear() - 1, currentYear(), currentYear() + 1, ...(state?.years ?? [])])].sort((left, right) => right - left).map((value) => <option key={value}>{value}</option>)}</select></label>
       <div className={styles.clientAccessStatus}><UserRound size={17} /><span><strong>{portalUsername || "No portal login yet"}</strong><small>{portalUsername ? "Client can sign in now" : "Create it from Users & Access → Client Portal preset"}</small></span></div>
     </section>
 
@@ -281,6 +284,7 @@ function PlanningForm({clientId, year, month, planning, update}: {
   const [part,setPart] = useState(1);
   const [detailed,setDetailed]=useState<{startAt:string;deadlineAt:string;designerId:number}|null>(null);
   const [busy,setBusy] = useState(false);
+  const [pendingManager,setPendingManager] = useState<string|null>(null);
   const schedule = planning.schedules.find(item => item.slot === [clientId,year,month,part].join("/"));
   const timingLocked = Boolean(schedule?.hasPresetTiming && !planning.canEditPresetTiming);
   async function send(payload:Record<string,unknown>, message:string) {
@@ -288,10 +292,14 @@ function PlanningForm({clientId, year, month, planning, update}: {
     try {
       await update(fetch("/api/client-portal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId,year,...payload})}),message);
     } catch { /* The portal displays the server error in a toast. */ }
-    finally { setBusy(false); }
+    finally { setBusy(false); setPendingManager(null); }
   }
   return <section className={styles.planning}>
-    {planning.managers && <label>Account manager<select disabled={busy} value={planning.managerId ?? ""} onChange={e=>void send({action:"manager",managerId:Number(e.target.value)||null},"Client assignment saved.")}>
+    {planning.managers && <label>Account manager<select disabled={busy} value={pendingManager ?? planning.managerId ?? ""} onChange={event=>{
+      const value=event.currentTarget.value;
+      setPendingManager(value);
+      void send({action:"manager",managerId:Number(value)||null},"Client assignment saved.");
+    }}>
       <option value="">Unassigned</option>{planning.managers.map(person=><option key={person.id} value={person.id}>{person.displayName}</option>)}</select></label>}
     <h3>{monthNames[month-1]} plan schedule</h3>
     <label>Plan part<select value={part} onChange={e=>setPart(Number(e.target.value))}><option value={1}>Part 1</option><option value={2}>Part 2</option></select></label>

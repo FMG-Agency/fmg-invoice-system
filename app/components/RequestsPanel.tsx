@@ -19,7 +19,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { EmployeeLeaveKind, EmployeeRequest, EmployeeRequestType, RequestsState } from "../types";
 
 const emptyState: RequestsState = {
@@ -176,6 +176,8 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
   const [limitsOpen,setLimitsOpen]=useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pendingReviewer, setPendingReviewer] = useState<{requestId: number; value: string} | null>(null);
+  const refreshGeneration = useRef(0);
   const [filter, setFilter] = useState<"all" | "mine" | "review" | "pending" | "decided">("all");
   const [bothOvertime,setBothOvertime]=useState(false);
   const [earlyTimes,setEarlyTimes]=useState({startTime:"09:00",endTime:"11:00"});
@@ -192,11 +194,12 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
   useEffect(() => {
     let cancelled = false;
     async function refresh(showError: boolean) {
+      const generation = refreshGeneration.current;
       try {
         const response = await fetch("/api/requests", { cache: "no-store" });
         const result = await response.json() as RequestsState | { error?: string };
         if (!response.ok) throw new Error("error" in result && result.error ? result.error : "Could not load requests.");
-        if (!cancelled) setState(result as RequestsState);
+        if (!cancelled && generation === refreshGeneration.current) setState(result as RequestsState);
       } catch (error) {
         if (!cancelled && showError) showToast(error instanceof Error ? error.message : "Could not load requests.");
       } finally {
@@ -211,6 +214,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
   }, []);
 
   async function mutate(body: Record<string, unknown>, success: string) {
+    refreshGeneration.current += 1;
     setSaving(true);
     try {
       const response = await fetch("/api/requests", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -223,7 +227,17 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
       showToast(error instanceof Error ? error.message : "Could not update the request.");
       return false;
     } finally {
+      refreshGeneration.current += 1;
       setSaving(false);
+    }
+  }
+
+  async function assignReviewer(requestId: number, value: string) {
+    setPendingReviewer({requestId, value});
+    try {
+      await mutate({action: "assign", id: requestId, reviewerId: value ? Number(value) : null}, value ? "Request shared for viewing; the administrator still makes the decision." : "Request returned to administrator review.");
+    } finally {
+      setPendingReviewer(null);
     }
   }
 
@@ -332,7 +346,7 @@ export function RequestsPanel({ showToast }: { showToast: (message: string) => v
             {request.status !== "pending" && <div className={`request-decision-note ${request.status}`}><span>{request.status === "approved" ? <Check size={15} /> : <XCircle size={15} />}</span><p><strong>{request.status === "approved" ? "Approved" : request.status === "rejected" ? "Rejected" : "Cancelled"}{request.reviewedByName ? ` by ${request.reviewedByName}` : ""}</strong>{request.reviewerNote && <small>{request.reviewerNote}</small>}</p></div>}
           </div>
           <div className="request-card-actions">
-            {state.isAdmin && !request.approvalSteps?.length && request.status === "pending" && <label><span>Share for viewing</span><select value={request.assignedReviewerId ?? ""} disabled={saving} onChange={(event) => void mutate({ action: "assign", id: request.id, reviewerId: event.target.value ? Number(event.target.value) : null }, event.target.value ? "Request shared for viewing; the administrator still makes the decision." : "Request returned to administrator review.")}><option value="">Administrator only</option>{state.reviewers.filter((reviewer) => reviewer.id !== request.requesterUserId).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.displayName} · {reviewer.roleLabel}</option>)}</select></label>}
+            {state.isAdmin && !request.approvalSteps?.length && request.status === "pending" && <label><span>Share for viewing</span><select value={pendingReviewer?.requestId === request.id ? pendingReviewer.value : request.assignedReviewerId ?? ""} disabled={saving} onChange={(event) => void assignReviewer(request.id, event.currentTarget.value)}><option value="">Administrator only</option>{state.reviewers.filter((reviewer) => reviewer.id !== request.requesterUserId).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.displayName} · {reviewer.roleLabel}</option>)}</select></label>}
             {canReview && <button className="table-review" onClick={() => { setReviewing(request); setDecisionNote(""); setReviewLeavePaid(request.leavePaid ?? true); }}><FileCheck2 size={15} /> Review request</button>}
             {ownRequest && request.status === "pending" && <button className="request-cancel" disabled={saving} onClick={() => window.confirm("Cancel this pending request?") && void mutate({ action: "cancel", id: request.id }, "Request cancelled.")}><X size={15} /> Cancel</button>}
             {state.isAdmin && <button className="table-review" disabled={saving} onClick={()=>{if(request.isManual){showToast("Edit this request in Employees → Manual Requests to preserve its original category and payroll settings.");return;}setBothOvertime(false);setEditingRequest(request);setDraft({...blankDraft(),...request,dayType:request.dayType||"normal",reason:request.reason||"normal",attachmentBase64:""});setReviewLeavePaid(request.leavePaid??true);setCreateOpen(true);}}>{request.isManual?"Edit in Manual Requests":"Edit request"}</button>}
